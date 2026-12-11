@@ -168,6 +168,29 @@
     tbody td{padding:9px 12px}
   }
   @media (prefers-reduced-motion:reduce){ *{transition:none!important} }
+
+  /* IP data dialog */
+  dialog{margin:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:20px 22px;width:min(560px,calc(100vw - 32px))}
+  dialog::backdrop{background:rgba(10,12,16,.65)}
+  dialog h3{font-size:15px;margin-bottom:6px}
+  dialog p{font-size:12.5px;color:var(--dim);margin:6px 0}
+  dialog .ds{border-top:1px solid var(--line);padding:12px 0 6px;margin-top:10px}
+  dialog .ds b{font-size:13.5px}
+  dialog .stat{font-family:var(--mono);font-size:12px;color:var(--text)}
+  dialog .steps{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+  dialog a{color:var(--accent)}
+  dialog .row{display:flex;justify-content:flex-end;margin-top:14px}
+
+  /* logins tab toolbar */
+  .ltools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--dim)}
+  .ltools label{display:flex;gap:6px;align-items:center}
+  .ltools input{font-family:var(--mono);font-size:12.5px;width:260px;padding:4px 8px}
+  .ltools select{font-size:12.5px;padding:4px 8px}
+  .ltools .hint{color:var(--faint)}
+  .seg{display:flex;gap:4px}
+  .seg .chip.on{background:var(--accent);border-color:var(--accent)}
+  .hot{color:var(--server);font-weight:600}
+
 </style>
 </head>
 <body>
@@ -184,17 +207,44 @@
   <span class="sub">W3C extended format · parses <code style="font-family:var(--mono)">#Fields</code> per file · runs entirely in your browser</span>
   <span class="spacer"></span>
   <button class="btn ghost" id="btnClear" hidden>Clear</button>
+  <button class="btn" id="btnLookup" title="City, country and blacklist data for client IPs (looked up locally)">IP data</button>
   <button class="btn" id="btnCsv" hidden>Export filtered CSV</button>
   <button class="btn primary" id="btnAdd">Open log files</button>
-  <input type="file" id="fileInput" multiple accept=".log,.txt,.gz,.zip,.tgz,.tar,text/plain,application/gzip,application/zip,application/x-tar">
+  <input type="file" id="fileInput" multiple accept=".log,.txt,.mmdb,.gz,text/plain">
 </header>
+
+<dialog id="ipDlg">
+  <form method="dialog">
+    <h3>IP data: city, country and blacklists</h3>
+    <p>Lookups run on this computer and no IPs are sent anywhere. Downloaded data is kept in this browser until you update it.</p>
+    <div class="ds">
+      <b>City and country</b> <span style="color:var(--dim)">DB-IP City Lite, free, updated monthly</span>
+      <div class="steps">
+        <a class="btn" id="dbipLink" href="https://db-ip.com/db/download/ip-to-city-lite" target="_blank" rel="noopener">1. Download this month's file (~60 MB)</a>
+        <button type="button" class="btn" id="btnGeoFile">2. Choose the downloaded file</button>
+      </div>
+      <p>If the browser blocks it as "not commonly downloaded" (normal for a new monthly data file, which the viewer only reads and never runs), choose <b>Keep</b> or <b>Allow download</b> if offered. If not, run this in a Command Prompt or PowerShell window. It saves the file to the folder the window opens in, usually your user folder (C:\Users\&lt;you&gt;):</p>
+      <p class="stat" style="display:flex;gap:8px;align-items:center"><code id="dbipCmd" style="user-select:all;word-break:break-all"></code><button type="button" class="btn" id="btnCopyCmd">Copy</button></p>
+      <p>You can also drop the <code>.mmdb.gz</code> file anywhere on this page. If this month's file isn't out yet, use the <a href="https://db-ip.com/db/download/ip-to-city-lite" target="_blank" rel="noopener">DB-IP download page</a>.</p>
+      <p class="stat" id="geoStat"></p>
+    </div>
+    <div class="ds">
+      <b>Blacklists</b> <span style="color:var(--dim)">IPsum + FireHOL level 2, updated daily</span>
+      <div class="steps"><button type="button" class="btn primary" id="btnBl">Update blacklists</button></div>
+      <p>IPsum combines 30+ public lists (including blocklist.de, GreenSnow, CINS, DShield and Emerging Threats) and counts how many list each IP.</p>
+      <p class="stat" id="blStat"></p>
+    </div>
+    <p style="margin-top:12px">IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP</a> (CC BY 4.0).</p>
+    <div class="row"><button class="btn" value="close">Close</button></div>
+  </form>
+</dialog>
+<input type="file" id="geoInput" accept=".mmdb,.gz" hidden>
 
 <div id="busy" hidden role="status"><div class="spin" aria-hidden="true"></div><span id="busyText">Parsing…</span></div>
 
 <div id="dropzone">
   <h2>Drop IIS log files here</h2>
   <p>W3C extended format (<code>u_ex*.log</code>) — multiple files supported, fields detected per file.</p>
-  <p><code>.zip</code>, <code>.gz</code> and <code>.tar</code> archives are unpacked automatically.</p>
   <p>Nothing leaves your machine; parsing is fully client-side.</p>
   <div class="actions">
     <button class="btn primary" id="btnBrowse">Browse files</button>
@@ -205,7 +255,7 @@
   <div class="cards" id="cards"></div>
 
   <div class="controls">
-    <input type="search" id="search" placeholder="Search IP, user agent, URI, referer, username…" aria-label="Search requests">
+    <input type="search" id="search" placeholder="Search… (-term excludes, / to focus)" title="Space-separated terms must all match; prefix a term with - to exclude it" aria-label="Search requests">
     <div class="chips" id="statusChips" title="Filter by status class">
       <button class="chip on" data-c="2" aria-pressed="true">2xx</button>
       <button class="chip on" data-c="3" aria-pressed="true">3xx</button>
@@ -213,8 +263,10 @@
       <button class="chip on" data-c="5" aria-pressed="true">5xx</button>
       <button class="chip on" data-c="0" aria-pressed="true">other</button>
     </div>
+    <select id="siteSel" aria-label="Site (first path segment)"><option value="">All sites</option></select>
+    <select id="countrySel" aria-label="Country" title="Needs the location database (IP data)" hidden></select>
     <select id="methodSel"><option value="">All methods</option></select>
-    <button class="btn" id="tzBtn" aria-pressed="false" title="Toggle timestamp timezone (log files are UTC)">UTC</button>
+    <select id="ipSel" title="Log field used as the client IP" aria-label="Client IP field"></select>
     <span class="filelist" id="fileList"></span>
   </div>
 
@@ -227,6 +279,7 @@
     <button class="tab" data-tab="ips">IP addresses <span class="n" id="nIp"></span></button>
     <button class="tab" data-tab="uas">User agents <span class="n" id="nUa"></span></button>
     <button class="tab" data-tab="eps">Endpoints <span class="n" id="nEp"></span></button>
+    <button class="tab" data-tab="logins" title="Login attempts: POST to a login URL. 302/303 = success, anything else = failed">Logins <span class="n" id="nLog"></span></button>
   </div>
   <div class="panel" id="panel"></div>
   <div class="foot" id="foot"></div>
@@ -241,10 +294,21 @@ let tab = 'requests';
 let query = '';
 let classes = new Set(['2','3','4','5','0']);
 let method = '';
+let ipField = 'c-ip';           // log field used as client IP
+let fieldNames = new Set();    // all #Fields names seen
 let drillIp = null, drillUa = null, drillUri = null;
 let timeLo = null, timeHi = null;   // ms epoch, inclusive window from timeline drag
-let sort = { requests:{key:'ts',dir:1}, ips:{key:'count',dir:-1}, uas:{key:'count',dir:-1}, eps:{key:'count',dir:-1} };
+let sort = { requests:{key:'ts',dir:1}, ips:{key:'count',dir:-1}, uas:{key:'count',dir:-1}, eps:{key:'count',dir:-1},
+             logt:{key:'key',dir:1}, logi:{key:'fail',dir:-1} };
 let page = 0; const PAGE = 200;
+const geo = new Map();         // normalised IP -> {loc, listed, score} cache from local IP data
+let qTerms = [];               // parsed search: [{t, neg}]
+let site = '';                 // first path segment filter (lowercase)
+let country = '';              // country filter (from local IP data)
+let ipFieldPicked = false;     // user chose the IP field manually
+let loginSrc = 'login|logon|signon|signin|auth';
+let loginRe = new RegExp(loginSrc, 'i');
+let loginView = 'time', loginBucket = 10;
 
 /* ---------- IIS status.substatus + Win32 decode tables ---------- */
 const SUB = {
@@ -260,26 +324,11 @@ const WIN32 = {
 const decSub = r => (r.status && r.sub !== '') ? SUB[r.status + '.' + r.sub] : undefined;
 
 const $ = s => document.querySelector(s);
-let useLocal = false;
-const pad = n => String(n).padStart(2,'0');
-function dtP(ts){
-  const d = new Date(ts);
-  return useLocal
-    ? {y:d.getFullYear(), mo:d.getMonth()+1, da:d.getDate(), h:d.getHours(), mi:d.getMinutes(), s:d.getSeconds()}
-    : {y:d.getUTCFullYear(), mo:d.getUTCMonth()+1, da:d.getUTCDate(), h:d.getUTCHours(), mi:d.getUTCMinutes(), s:d.getUTCSeconds()};
-}
-const fDate = ts => { const p = dtP(ts); return p.y+'-'+pad(p.mo)+'-'+pad(p.da); };
-const fTime = ts => { const p = dtP(ts); return pad(p.h)+':'+pad(p.mi)+':'+pad(p.s); };
-const fShort = (ts, sec) => { const p = dtP(ts); return pad(p.mo)+'-'+pad(p.da)+' '+pad(p.h)+':'+pad(p.mi)+(sec?':'+pad(p.s):''); };
-function tzLabel(){
-  if (!useLocal) return 'UTC';
-  const off = -new Date().getTimezoneOffset(), s = off >= 0 ? '+' : '-', a = Math.abs(off);
-  return 'UTC' + s + Math.floor(a/60) + (a%60 ? ':'+pad(a%60) : '');
-}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => n.toLocaleString('en-AU');
 
 /* ---------- parsing ---------- */
+const fieldVal = (r, f) => { const i = r.map[f]; const v = i === undefined ? '' : (r.raw[i] ?? ''); return v === '-' ? '' : v; };
 function parseText(text, fname){
   const out = [];
   let map = null; // field name -> index
@@ -289,7 +338,7 @@ function parseText(text, fname){
     if (line[0] === '#'){
       if (line.startsWith('#Fields:')){
         map = {};
-        line.slice(8).trim().split(/\s+/).forEach((f,i)=> map[f.toLowerCase()] = i);
+        line.slice(8).trim().split(/\s+/).forEach((f,i)=> { f = f.toLowerCase(); map[f] = i; fieldNames.add(f); });
       }
       continue;
     }
@@ -306,10 +355,11 @@ function parseText(text, fname){
       sip: dash(g('s-ip')),
       method: dash(g('cs-method')),
       uri: dash(g('cs-uri-stem')),
+      site: (dash(g('cs-uri-stem')).split('/')[1] || '').toLowerCase(),
       qs: dash(g('cs-uri-query')),
       port: dash(g('s-port')),
       user: dash(g('cs-username')),
-      ip: dash(g('c-ip')),
+      raw: p, map,
       ua,
       ref: dash(g('cs(referer)')).replace(/\+/g,' '),
       status,
@@ -320,97 +370,15 @@ function parseText(text, fname){
       bytes: parseInt(g('sc-bytes'),10) || 0,
       file: fname
     });
+    out[out.length-1].ip = fieldVal(out[out.length-1], ipField);
   }
   return out;
 }
 
-/* ---------- archive intake (.gz / .zip / .tar) ---------- */
-const td = new TextDecoder();
-async function decompress(u8, format){
-  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream(format));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-const looksLikeTar = u8 => u8.length > 262 && td.decode(u8.subarray(257, 262)) === 'ustar';
-function parseTar(u8){
-  const entries = [];
-  let o = 0;
-  while (o + 512 <= u8.length){
-    const name = td.decode(u8.subarray(o, o + 100)).replace(/\0.*$/, '');
-    if (!name) break;
-    const size = parseInt(td.decode(u8.subarray(o + 124, o + 136)).replace(/\0.*$/, '').trim(), 8) || 0;
-    const type = String.fromCharCode(u8[o + 156]);
-    if (type === '0' || type === '\0' || type === '') entries.push({name, data: u8.subarray(o + 512, o + 512 + size)});
-    o += 512 + Math.ceil(size / 512) * 512;
-  }
-  return entries;
-}
-async function unzip(u8){
-  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  // find End Of Central Directory record (scan back through max comment length)
-  let eocd = -1;
-  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--){
-    if (dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('not a zip file');
-  const count = dv.getUint16(eocd + 10, true);
-  let o = dv.getUint32(eocd + 16, true);
-  const entries = [];
-  for (let i = 0; i < count; i++){
-    if (dv.getUint32(o, true) !== 0x02014b50) break;
-    const method = dv.getUint16(o + 10, true),
-          compSize = dv.getUint32(o + 20, true),
-          nameLen = dv.getUint16(o + 28, true),
-          extraLen = dv.getUint16(o + 30, true),
-          commentLen = dv.getUint16(o + 32, true),
-          localOff = dv.getUint32(o + 42, true),
-          name = td.decode(u8.subarray(o + 46, o + 46 + nameLen));
-    o += 46 + nameLen + extraLen + commentLen;
-    if (name.endsWith('/')) continue;                       // directory
-    if (compSize === 0xFFFFFFFF || localOff === 0xFFFFFFFF) // zip64
-      { entries.push({name, err: 'zip64 not supported'}); continue; }
-    const lnl = dv.getUint16(localOff + 26, true), lel = dv.getUint16(localOff + 28, true);
-    const start = localOff + 30 + lnl + lel;
-    const comp = u8.subarray(start, start + compSize);
-    if (method === 0) entries.push({name, data: comp});
-    else if (method === 8) entries.push({name, data: await decompress(comp, 'deflate-raw')});
-    else entries.push({name, err: 'unsupported compression method ' + method});
-  }
-  return entries;
-}
-async function extractTexts(f){
-  const n = f.name.toLowerCase();
-  const isGz = n.endsWith('.gz') || n.endsWith('.tgz'),
-        isZip = n.endsWith('.zip'), isTar = n.endsWith('.tar');
-  if (!isGz && !isZip && !isTar) return [{name: f.name, text: await f.text()}];
-  if (!window.DecompressionStream){
-    files.push(f.name + " (this browser can't unpack archives — extract it first)"); return [];
-  }
-  try {
-    const buf = new Uint8Array(await f.arrayBuffer());
-    let entries;
-    if (isZip) entries = await unzip(buf);
-    else {
-      const data = isGz ? await decompress(buf, 'gzip') : buf;
-      entries = (isTar || n.endsWith('.tar.gz') || n.endsWith('.tgz') || looksLikeTar(data))
-        ? parseTar(data)
-        : [{name: f.name.replace(/\.gz$/i, ''), data}];
-    }
-    const out = [];
-    let skipped = 0;
-    for (const e of entries){
-      if (e.err){ files.push(f.name + ' → ' + e.name + ' (' + e.err + ')'); continue; }
-      if (!/\.(log|txt)$/i.test(e.name)){ skipped++; continue; }
-      out.push({name: f.name + ' → ' + e.name.split('/').pop(), text: td.decode(e.data)});
-    }
-    if (!out.length) files.push(f.name + ' (no .log/.txt entries' + (skipped ? ' — ' + skipped + ' other file' + (skipped>1?'s':'') + ' skipped' : '') + ')');
-    return out;
-  } catch (err){
-    files.push(f.name + " (couldn't unpack: " + err.message + ')');
-    return [];
-  }
-}
-
 async function loadFiles(list){
+  const geoFiles = list.filter(f => /\.(mmdb|gz)$/i.test(f.name));
+  for (const f of geoFiles) await importGeo(f);
+  list = list.filter(f => !geoFiles.includes(f));
   if (!list.length) return;
   const busy = $('#busy');
   $('#busyText').textContent = 'Parsing ' + list.length + (list.length > 1 ? ' files…' : ' file…');
@@ -419,38 +387,273 @@ async function loadFiles(list){
   await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30))); // let the overlay paint
   try {
     for (const f of list){
-      for (const t of await extractTexts(f)){
-        const parsed = parseText(t.text, t.name);
-        if (parsed.length){ rows = rows.concat(parsed); files.push(t.name + ' (' + fmt(parsed.length) + ')'); }
-        else files.push(t.name + ' (no data rows — is it W3C format with a #Fields line?)');
-      }
+      const text = await f.text();
+      const parsed = parseText(text, f.name);
+      if (parsed.length){ rows = rows.concat(parsed); files.push(f.name + ' (' + fmt(parsed.length) + ')'); }
+      else files.push(f.name + ' (no data rows — is it W3C format with a #Fields line?)');
     }
-    if (rows.length) activate();
-    else if ($('#main').classList.contains('active')) activate();   // refresh file notes
-    else {
-      let note = $('#dzNote');
-      if (!note){ note = document.createElement('p'); note.id = 'dzNote'; note.style.cssText = 'margin-top:14px;color:var(--client)'; $('#dropzone').appendChild(note); }
-      note.textContent = files[files.length - 1] || 'Nothing readable in that file.';
+    // Behind a proxy/CDN, c-ip is the proxy. Prefer the real-client header if it was logged.
+    if (!ipFieldPicked){
+      const pref = ['cf-connecting-ip','true-client-ip','x-forwarded-for','cs(x-forwarded-for)','x-real-ip'].find(f => fieldNames.has(f));
+      if (pref && pref !== ipField){ ipField = pref; rows.forEach(r => r.ip = fieldVal(r, ipField)); }
     }
+    activate();
   } finally {
     busy.hidden = true;
     $('#btnAdd').disabled = false; $('#btnBrowse').disabled = false;
   }
 }
 
-/* ---------- filtering ---------- */
-function baseMatch(r){
-  const q = query.toLowerCase();
-  return classes.has(r.cls) &&
-    (!method || r.method === method) &&
-    (!drillIp || r.ip === drillIp) &&
-    (!drillUa || r.ua === drillUa) &&
-    (!drillUri || r.uri === drillUri) &&
-    (!q || r.ip.toLowerCase().includes(q) || r.ua.toLowerCase().includes(q) ||
-      r.uri.toLowerCase().includes(q) || r.qs.toLowerCase().includes(q) ||
-      r.ref.toLowerCase().includes(q) || r.user.toLowerCase().includes(q) ||
-      r.status.includes(q));
+/* ---------- local IP data: DB-IP city database + blacklists (lookups never leave this machine) ---------- */
+// X-Forwarded-For may hold "client,+proxy" or "1.2.3.4:port"; use the first address only.
+const normIp = ip => ip.split(',')[0].replace(/\+/g,'').trim().replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/,'$1').replace(/^\[(.*)\]$/,'$1');
+
+// Private, loopback, link-local, CGNAT or not an IP at all.
+function isPublicIp(ip){
+  if (ip.includes(':')){
+    const l = ip.toLowerCase();
+    return /^[0-9a-f:.]+$/.test(l) && l !== '::1' && !/^f[cd]/.test(l) && !/^fe[89ab]/.test(l);
+  }
+  const p = ip.split('.').map(Number);
+  if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  return !(p[0] === 10 || p[0] === 127 || p[0] === 0 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+           (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127));
 }
+
+// IPv4 -> uint32, or null
+function v4num(ip){
+  const p = ip.split('.'); if (p.length !== 4) return null;
+  let n = 0;
+  for (const x of p){ if (!/^\d{1,3}$/.test(x) || +x > 255) return null; n = n * 256 + +x; }
+  return n;
+}
+// IPv6 -> 16 bytes, or null
+function v6bytes(ip){
+  const parts = ip.split('::'); if (parts.length > 2) return null;
+  const grp = s => s === '' ? [] : s.split(':');
+  const a = grp(parts[0]), b = parts.length === 2 ? grp(parts[1]) : [];
+  const tail = b.length ? b : a, last = tail[tail.length - 1];
+  if (last && last.includes('.')){ const n = v4num(last); if (n === null) return null; tail.splice(-1, 1, (n >>> 16).toString(16), (n & 0xffff).toString(16)); }
+  const fill = parts.length === 2 ? 8 - a.length - b.length : 0;
+  if (fill < 0 || (parts.length === 1 && a.length !== 8)) return null;
+  const all = [...a, ...Array(fill).fill('0'), ...b], out = new Uint8Array(16);
+  for (let i = 0; i < 8; i++){
+    if (!/^[0-9a-f]{1,4}$/i.test(all[i])) return null;
+    const v = parseInt(all[i], 16); out[i*2] = v >> 8; out[i*2+1] = v & 255;
+  }
+  return out;
+}
+
+// Minimal MaxMind DB (.mmdb) reader: https://maxmind.github.io/MaxMind-DB/
+class Mmdb {
+  constructor(buf){
+    const u = this.u = new Uint8Array(buf);
+    this.td = new TextDecoder();
+    const mk = [0xAB,0xCD,0xEF,77,97,120,77,105,110,100,46,99,111,109]; // \xAB\xCD\xEFMaxMind.com
+    const stop = Math.max(0, u.length - 131072);
+    let i = u.length - mk.length;
+    outer: for (; i >= stop; i--){ for (let k = 0; k < mk.length; k++) if (u[i+k] !== mk[k]) continue outer; break; }
+    if (i < stop) throw new Error('not a MaxMind DB (.mmdb) file');
+    this.dataBase = 0;
+    this.meta = this.decode(i + mk.length)[0];
+    const m = this.meta;
+    this.nodeCount = m.node_count; this.rs = m.record_size; this.nodeBytes = this.rs / 4;
+    if (![24,28,32].includes(this.rs)) throw new Error('unsupported record size ' + this.rs);
+    this.dataBase = this.nodeCount * this.nodeBytes + 16;
+    this.v4Start = 0;
+    if (m.ip_version === 6) for (let k = 0; k < 96 && this.v4Start < this.nodeCount; k++) this.v4Start = this.rec(this.v4Start, 0);
+  }
+  rec(node, bit){
+    const u = this.u, o = node * this.nodeBytes;
+    if (this.rs === 24){ const p = o + bit*3; return (u[p] << 16) | (u[p+1] << 8) | u[p+2]; }
+    if (this.rs === 28) return bit === 0
+      ? (((u[o+3] & 0xf0) << 20) | (u[o] << 16) | (u[o+1] << 8) | u[o+2]) >>> 0
+      : (((u[o+3] & 0x0f) << 24) | (u[o+4] << 16) | (u[o+5] << 8) | u[o+6]) >>> 0;
+    const p = o + bit*4; return ((u[p] << 24) | (u[p+1] << 16) | (u[p+2] << 8) | u[p+3]) >>> 0;
+  }
+  get(ip){
+    let bytes, node = 0;
+    const n4 = v4num(ip);
+    if (n4 !== null){ bytes = [n4 >>> 24, (n4 >>> 16) & 255, (n4 >>> 8) & 255, n4 & 255]; node = this.v4Start; }
+    else { if (this.meta.ip_version !== 6) return null; bytes = v6bytes(ip); if (!bytes) return null; }
+    for (let i = 0; i < bytes.length * 8 && node < this.nodeCount; i++) node = this.rec(node, (bytes[i >> 3] >> (7 - (i & 7))) & 1);
+    if (node <= this.nodeCount) return null; // == nodeCount: no data for this address
+    return this.decode(node - this.nodeCount - 16 + this.dataBase)[0];
+  }
+  decode(off){
+    const u = this.u, ctrl = u[off++];
+    let type = ctrl >> 5;
+    if (type === 1){ // pointer, relative to the data section
+      const ss = (ctrl >> 3) & 3, v = ctrl & 7; let p;
+      if (ss === 0){ p = (v << 8) | u[off]; off += 1; }
+      else if (ss === 1){ p = ((v << 16) | (u[off] << 8) | u[off+1]) + 2048; off += 2; }
+      else if (ss === 2){ p = ((v << 24) | (u[off] << 16) | (u[off+1] << 8) | u[off+2]) + 526336; off += 3; }
+      else { p = ((u[off] << 24) | (u[off+1] << 16) | (u[off+2] << 8) | u[off+3]) >>> 0; off += 4; }
+      return [this.decode(this.dataBase + p)[0], off];
+    }
+    if (type === 0) type = 7 + u[off++];
+    let size = ctrl & 31;
+    if (size === 29) size = 29 + u[off++];
+    else if (size === 30){ size = 285 + ((u[off] << 8) | u[off+1]); off += 2; }
+    else if (size === 31){ size = 65821 + ((u[off] << 16) | (u[off+1] << 8) | u[off+2]); off += 3; }
+    switch (type){
+      case 2: return [this.td.decode(u.subarray(off, off + size)), off + size];
+      case 3: return [new DataView(u.buffer, u.byteOffset + off, 8).getFloat64(0), off + size];
+      case 15: return [new DataView(u.buffer, u.byteOffset + off, 4).getFloat32(0), off + size];
+      case 5: case 6: case 8: case 9: case 10: { let n = 0; for (let k = 0; k < size; k++) n = n * 256 + u[off+k]; if (type === 8 && size === 4) n |= 0; return [n, off + size]; }
+      case 7: { const o = {}; for (let k = 0; k < size; k++){ let key, val; [key, off] = this.decode(off); [val, off] = this.decode(off); o[key] = val; } return [o, off]; }
+      case 11: { const a = []; for (let k = 0; k < size; k++){ let val; [val, off] = this.decode(off); a.push(val); } return [a, off]; }
+      case 14: return [size !== 0, off];
+      default: return [null, off + size]; // bytes / container / end marker: not needed here
+    }
+  }
+}
+
+// Blacklists that GitHub serves to web pages directly. IPsum already merges 30+ feeds
+// (blocklist.de, GreenSnow, CINS, DShield, Emerging Threats, Tor…) and scores each IP by how many list it.
+const LISTS = [
+  {id:'ipsum', name:'IPsum', url:'https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt'},
+  {id:'firehol2', name:'FireHOL L2', url:'https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset'}
+];
+const lists = new Map();   // id -> {name, single: Map(uint32 -> score), lo: Uint32Array, hi: Uint32Array, count, date}
+let geoDb = null, geoName = '';
+
+// One IP or CIDR per line, optional numeric score after it; IPv6 entries are skipped.
+function parseList(def, text, date){
+  const single = new Map(), ranges = [];
+  for (const raw of text.split('\n')){
+    const line = raw.replace(/[#;].*/, '').trim(); if (!line) continue;
+    const [tok, sc] = line.split(/\s+/);
+    const [ip, bits] = tok.split('/');
+    const n = v4num(ip); if (n === null) continue;
+    if (bits === undefined || bits === '32') single.set(n, parseInt(sc, 10) || 1);
+    else {
+      const b = +bits; if (!(b >= 0 && b < 32)) continue;
+      const size = 2 ** (32 - b), lo = n - (n % size);
+      ranges.push([lo, lo + size - 1]);
+    }
+  }
+  ranges.sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const r of ranges){ const m = merged[merged.length-1]; if (m && r[0] <= m[1] + 1) m[1] = Math.max(m[1], r[1]); else merged.push(r); }
+  lists.set(def.id, {name:def.name, single, lo:Uint32Array.from(merged, r => r[0]), hi:Uint32Array.from(merged, r => r[1]),
+    count: single.size + merged.length, date});
+}
+function listHit(L, n){
+  if (L.single.has(n)) return L.single.get(n);
+  let a = 0, b = L.lo.length - 1, k = -1;
+  while (a <= b){ const m = (a + b) >> 1; if (L.lo[m] <= n){ k = m; a = m + 1; } else b = m - 1; }
+  return (k >= 0 && L.hi[k] >= n) ? 1 : 0;
+}
+
+const ipDataOn = () => !!(geoDb || lists.size);
+function ipInfo(ip){
+  if (!isPublicIp(ip)) return {loc:'private / internal', country:'Private / internal', listed:[], score:0, priv:true};
+  let loc = '', country = '';
+  if (geoDb){
+    try {
+      const d = geoDb.get(ip);
+      country = d?.country?.names?.en || d?.country?.iso_code || '';
+      loc = d ? [d.city?.names?.en, country].filter(Boolean).join(', ') : '';
+    } catch { loc = 'lookup error'; }
+  }
+  const listed = [], n = v4num(ip);
+  if (n !== null) for (const L of lists.values()){ const h = listHit(L, n); if (h) listed.push({name:L.name, score:h}); }
+  return {loc, country: country || 'Unknown', listed, score: listed.reduce((s, x) => s + x.score, 0)};
+}
+const geoOf = ip => { const k = normIp(ip); let g = geo.get(k); if (!g){ g = ipInfo(k); geo.set(k, g); } return g; };
+const geoCountry = g => g ? g.loc : '';
+const geoRep = g => !g || g.priv || !lists.size ? '' : g.listed.length
+  ? 'Listed: ' + g.listed.map(x => x.name === 'IPsum' ? `IPsum (on ${x.score} list${x.score > 1 ? 's' : ''})` : x.name).join(', ')
+  : 'not listed';
+
+/* tiny IndexedDB key/value store so downloaded data survives a reload */
+const idb = (() => {
+  let p;
+  const open = () => p ??= new Promise((res, rej) => {
+    const r = indexedDB.open('iis-log-viewer', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const tx = (mode, fn) => open().then(db => new Promise((res, rej) => {
+    const t = db.transaction('kv', mode), q = fn(t.objectStore('kv'));
+    t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error);
+  }));
+  return { get: k => tx('readonly', s => s.get(k)).catch(() => undefined),
+           set: (k, v) => tx('readwrite', s => s.put(v, k)).catch(() => {}) };
+})();
+
+async function loadGeoBlob(blob, name){
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  const buf = (head[0] === 0x1f && head[1] === 0x8b)
+    ? await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+    : await blob.arrayBuffer();
+  geoDb = new Mmdb(buf); geoName = name; geo.clear();
+}
+async function importGeo(file){
+  $('#busyText').textContent = 'Loading location database…'; $('#busy').hidden = false;
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+  try {
+    await loadGeoBlob(file, file.name);
+    await idb.set('geo', {blob:file, name:file.name});
+  } catch (e){ alert('Could not load ' + file.name + ': ' + e.message); }
+  finally { $('#busy').hidden = true; updateIpDataUi(); if (rows.length) render(); }
+}
+async function updateBlacklists(){
+  const btn = $('#btnBl'); btn.disabled = true; btn.textContent = 'Downloading…';
+  const errs = [];
+  for (const L of LISTS){
+    try {
+      const res = await fetch(L.url, {cache:'no-store'});
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text(), date = Date.now();
+      parseList(L, text, date); await idb.set('list:' + L.id, {text, date});
+    } catch (e){ errs.push(L.name + ': ' + e.message); }
+  }
+  geo.clear(); btn.disabled = false; btn.textContent = 'Update blacklists';
+  updateIpDataUi(); if (rows.length) render();
+  if (errs.length) alert('Some blacklists failed to download:\n' + errs.join('\n'));
+}
+
+const age = ts => { const d = Math.floor((Date.now() - ts) / 86400000); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
+function updateIpDataUi(){
+  const m = new Date().toISOString().slice(0, 7);
+  $('#dbipLink').href = `https://download.db-ip.com/free/dbip-city-lite-${m}.mmdb.gz`;
+  $('#dbipCmd').textContent = `curl.exe -o dbip-city-lite-${m}.mmdb.gz https://download.db-ip.com/free/dbip-city-lite-${m}.mmdb.gz`;
+  let gs = 'Not loaded.';
+  if (geoDb){
+    const built = geoDb.meta.build_epoch * 1000;
+    gs = `Loaded: ${geoName}, built ${new Date(built).toISOString().slice(0, 10)}` + (Date.now() - built > 40 * 86400000 ? '. Out of date: download the new month.' : '.');
+  }
+  $('#geoStat').textContent = gs;
+  const ls = LISTS.map(L => { const x = lists.get(L.id); return x ? `${L.name}: ${fmt(x.count)} entries, updated ${age(x.date)}` : `${L.name}: not downloaded`; });
+  const stale = !lists.size || [...lists.values()].some(x => Date.now() - x.date > 2 * 86400000);
+  $('#blStat').textContent = ls.join(' · ') + (stale ? '. Update recommended.' : '.');
+  $('#btnLookup').textContent = ipDataOn() ? 'IP data' : 'IP data (not set up)';
+}
+
+(async () => { // restore saved data on startup
+  const g = await idb.get('geo');
+  if (g) try { await loadGeoBlob(g.blob, g.name); } catch {}
+  for (const L of LISTS){ const s = await idb.get('list:' + L.id); if (s) parseList(L, s.text, s.date); }
+  updateIpDataUi(); if (rows.length) render();
+})();
+
+/* ---------- filtering ---------- */
+const parseQuery = q => q.toLowerCase().split(/\s+/).filter(Boolean)
+  .map(t => (t[0] === '-' && t.length > 1) ? {t:t.slice(1), neg:true} : {t, neg:false});
+function baseMatch(r){
+  if (!classes.has(r.cls) || (method && r.method !== method) || (site && r.site !== site) ||
+      (drillIp && r.ip !== drillIp) || (drillUa && r.ua !== drillUa) || (drillUri && r.uri !== drillUri) ||
+      (country && geoOf(r.ip).country !== country)) return false;
+  if (!qTerms.length) return true;
+  let hay = (r.ip + ' ' + r.ua + ' ' + r.uri + ' ' + r.qs + ' ' + r.ref + ' ' + r.user + ' ' + r.status + ' ' + r.method).toLowerCase();
+  if (ipDataOn()){ const g = geoOf(r.ip); hay += ' ' + (geoCountry(g) + ' ' + geoRep(g)).toLowerCase(); }
+  return qTerms.every(({t, neg}) => hay.includes(t) !== neg);
+}
+
+const isLogin = r => r.method === 'POST' && loginRe.test(r.uri);
+const loginOk = r => r.status === '302' || r.status === '303';
 function filteredNoTime(){ return rows.filter(baseMatch); }
 function filtered(){
   return rows.filter(r => baseMatch(r) &&
@@ -463,10 +666,13 @@ function aggregate(list, keyFn, altFn){
   for (const r of list){
     const k = keyFn(r); if (!k) continue;
     let a = m.get(k);
-    if (!a){ a = {key:k,count:0,c2:0,c3:0,c4:0,c5:0,c0:0,alts:new Map(),tts:[],tt:0,first:Infinity,last:0}; m.set(k,a); }
+    if (!a){ a = {key:k,count:0,c2:0,c3:0,c4:0,c5:0,c0:0,alts:new Map(),tts:[],tt:0,first:Infinity,last:0,mins:new Map()}; m.set(k,a); }
     a.count++; a['c'+r.cls]++;
     a.tt += r.tt; a.tts.push(r.tt);
-    if (r.ts){ if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts; }
+    if (r.ts){
+      if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts;
+      const mk = Math.floor(r.ts / 60000); a.mins.set(mk, (a.mins.get(mk) || 0) + 1);
+    }
     const alt = altFn(r);
     if (alt) a.alts.set(alt, (a.alts.get(alt)||0)+1);
   }
@@ -475,7 +681,7 @@ function aggregate(list, keyFn, altFn){
     a.tts.sort((x,y)=>x-y);
     const p95 = a.tts.length ? a.tts[Math.min(a.tts.length-1, Math.ceil(a.tts.length*0.95)-1)] : 0;
     return {...a, err:a.c4+a.c5, errPct:a.count?(a.c4+a.c5)/a.count*100:0,
-            avgTt:a.count?Math.round(a.tt/a.count):0, p95, topAlt:top,
+            avgTt:a.count?Math.round(a.tt/a.count):0, p95, topAlt:top, peak:Math.max(0, ...a.mins.values()),
             span:(a.first!==Infinity&&a.last)?a.last-a.first:0};
   });
 }
@@ -484,16 +690,32 @@ function aggregate(list, keyFn, altFn){
 function activate(){
   $('#dropzone').style.display = 'none';
   $('#main').classList.add('active');
-  $('#btnCsv').hidden = false; $('#btnClear').hidden = false;
+  $('#btnCsv').hidden = false; $('#btnClear').hidden = false; $('#btnLookup').hidden = false;
   // method dropdown
   const methods = [...new Set(rows.map(r=>r.method).filter(Boolean))].sort();
   $('#methodSel').innerHTML = '<option value="">All methods</option>' +
     methods.map(m=>`<option${m===method?' selected':''}>${esc(m)}</option>`).join('');
+  // site dropdown — first path segment, e.g. /u5melbourne3; only segments with 20+ hits to skip probe noise
+  const sc = new Map(); for (const r of rows) if (r.site) sc.set(r.site, (sc.get(r.site)||0) + 1);
+  $('#siteSel').innerHTML = '<option value="">All sites</option>' + [...sc].filter(([s,n]) => n >= 20 || s === site)
+    .sort((a,b) => b[1]-a[1]).map(([s,n]) => `<option value="${esc(s)}"${s===site?' selected':''}>/${esc(s)} (${fmt(n)})</option>`).join('');
+  // IP field dropdown — any logged field can act as client IP (c-ip, x-forwarded-for, custom headers…)
+  $('#ipSel').innerHTML = [...fieldNames].sort().map(f=>`<option value="${esc(f)}"${f===ipField?' selected':''}>IP field: ${esc(f)}</option>`).join('');
   $('#fileList').textContent = files.join('  ·  ');
   render();
 }
 
+function fillCountries(){
+  const sel = $('#countrySel'); sel.hidden = !geoDb;
+  if (!geoDb){ country = ''; return; }
+  const cc = new Map(); for (const r of rows) if (r.ip && (!site || r.site === site)){ const c = geoOf(r.ip).country; cc.set(c, (cc.get(c)||0) + 1); }
+  if (country && !cc.has(country)) cc.set(country, 0); // keep the active choice visible
+  sel.innerHTML = '<option value="">All countries</option>' + [...cc].sort((a,b) => b[1]-a[1])
+    .map(([c,n]) => `<option value="${esc(c)}"${c===country?' selected':''}>${esc(c)} (${fmt(n)})</option>`).join('');
+}
+
 function render(){
+  fillCountries();
   const list = filtered();
   renderCards(list);
   renderDrill();
@@ -504,7 +726,9 @@ function render(){
   $('#nIp').textContent = fmt(ips.length);
   $('#nUa').textContent = fmt(uas.length);
   $('#nEp').textContent = fmt(eps.length);
+  $('#nLog').textContent = fmt(list.filter(isLogin).length);
   if (tab === 'requests') renderRequests(list);
+  else if (tab === 'logins') renderLogins(list);
   else if (tab === 'ips') renderAgg(ips, 'IP address', 'ip', 'Top path');
   else if (tab === 'uas') renderAgg(uas, 'User agent', 'ua', 'Top path');
   else renderAgg(eps, 'Endpoint (cs-uri-stem)', 'uri', 'Top client IP');
@@ -517,7 +741,7 @@ function renderCards(list){
   const s5 = list.filter(r=>r.cls==='5').length;
   let lo=Infinity, hi=0;
   for (const r of list){ if(r.ts){ if(r.ts<lo)lo=r.ts; if(r.ts>hi)hi=r.ts; } }
-  const range = (lo!==Infinity&&hi) ? fShort(lo)+' → '+fShort(hi)+' '+tzLabel() : '—';
+  const range = (lo!==Infinity&&hi) ? new Date(lo).toISOString().slice(0,16).replace('T',' ')+' → '+new Date(hi).toISOString().slice(11,16)+' UTC' : '—';
   $('#cards').innerHTML = `
     <div class="card"><div class="k">Requests (filtered)</div><div class="v">${fmt(list.length)} <small>of ${fmt(rows.length)}</small></div></div>
     <div class="card"><div class="k">Unique client IPs</div><div class="v">${fmt(uIp)}</div></div>
@@ -529,11 +753,12 @@ function renderCards(list){
 
 function renderDrill(){
   let h = '';
-  if (drillIp) h += `<span class="tag">c-ip = <span>${esc(drillIp)}</span><button data-x="ip" aria-label="Remove IP filter">×</button></span>`;
+  if (drillIp) h += `<span class="tag">${esc(ipField)} = <span>${esc(drillIp)}</span><button data-x="ip" aria-label="Remove IP filter">×</button></span>`;
   if (drillUa) h += `<span class="tag">user-agent = <span>${esc(drillUa)}</span><button data-x="ua" aria-label="Remove UA filter">×</button></span>`;
   if (drillUri) h += `<span class="tag">uri-stem = <span>${esc(drillUri)}</span><button data-x="uri" aria-label="Remove endpoint filter">×</button></span>`;
   if (timeLo !== null){
-    h += `<span class="tag">time = <span>${fShort(timeLo,1)} → ${fShort(timeHi,1)} ${tzLabel()}</span><button data-x="time" aria-label="Remove time filter">×</button></span>`;
+    const f = ts => new Date(ts).toISOString().slice(5,19).replace('T',' ');
+    h += `<span class="tag">time = <span>${f(timeLo)} → ${f(timeHi)} UTC</span><button data-x="time" aria-label="Remove time filter">×</button></span>`;
   }
   $('#drill').innerHTML = h;
 }
@@ -571,7 +796,7 @@ function renderTimeline(){
     }
   });
   const t2x = ts => (ts - lo) / span * W;
-  const fT = ts => fShort(ts);
+  const fT = ts => new Date(ts).toISOString().slice(5,16).replace('T',' ');
   let sel = '';
   if (timeLo !== null){
     const x1 = Math.max(0, t2x(timeLo)), x2 = Math.min(W, t2x(timeHi));
@@ -583,7 +808,7 @@ function renderTimeline(){
     <rect id="tlDrag" x="0" y="0" width="0" height="${top+plotH}" fill="rgba(240,168,54,.18)" stroke="var(--accent)" stroke-width="1" visibility="hidden"/>
     <text class="axis" x="6" y="${H-7}">${fT(lo)}</text>
     ${narrow?'':`<text class="axis" x="${W/2}" y="${H-7}" text-anchor="middle">${fT(lo+span/2)}</text>`}
-    <text class="axis" x="${W-6}" y="${H-7}" text-anchor="end">${fT(hi)} ${tzLabel()}</text>
+    <text class="axis" x="${W-6}" y="${H-7}" text-anchor="end">${fT(hi)} UTC</text>
     ${timeLo===null?`<text class="cap" x="${W-8}" y="${top+12}" text-anchor="end">drag to select a time window</text>`:''}
   </svg>`;
   tlMeta = { lo, hi, span, W };
@@ -649,7 +874,7 @@ function renderRequests(list){
   }</tr></thead><tbody>`;
   for (const r of slice){
     const sd = decSub(r), wd = r.win32 !== '' ? WIN32[r.win32] : undefined;
-    h += `<tr><td>${r.ts?fDate(r.ts):esc(r.date)}</td><td>${r.ts?fTime(r.ts):esc(r.time)}</td>
+    h += `<tr><td>${esc(r.date)}</td><td>${esc(r.time)}</td>
       <td><a class="link" data-ip="${esc(r.ip)}">${esc(r.ip)||'—'}</a></td>
       <td>${esc(r.method)}</td>
       <td class="wrap"><a class="link" data-uri="${esc(r.uri)}">${esc(r.uri)}</a>${r.qs?'<span style="color:var(--faint)">?'+esc(r.qs)+'</span>':''}</td>
@@ -658,7 +883,7 @@ function renderRequests(list){
       <td>${wd&&r.win32!=='0'?`<span class="dec" title="${esc(wd)}">${esc(r.win32)}</span>`:esc(r.win32)}</td>
       <td class="num">${fmt(r.tt)}</td>
       <td class="wrap" style="max-width:340px"><a class="link" data-ua="${esc(r.ua)}">${esc(r.ua)||'—'}</a></td>
-      <td class="clip" title="${esc(r.ref)}">${esc(r.ref)}</td></tr>`;
+      <td class="wrap" style="max-width:340px">${esc(r.ref)}</td></tr>`;
   }
   h += '</tbody></table>';
   if (!total) h = '<div class="empty">No requests match the current filters.</div>';
@@ -683,20 +908,23 @@ function mixBar(a){
 
 function renderAgg(list, label, kind, altLabel){
   const s = sort[kind==='ip' ? 'ips' : (kind==='ua' ? 'uas' : 'eps')];
+  const showGeo = kind==='ip' && ipDataOn();
+  if (showGeo) for (const a of list){ const g = geoOf(a.key); a.country = geoCountry(g); a.rep = geoRep(g); a.repN = g.score; }
   sortBy(list, s);
   const slice = list.slice(0, 1000);
   let h = `<table><thead><tr>${
-    th(label,'key',s)+th('Requests','count',s,true)+'<th>Status mix</th>'+
+    th(label,'key',s)+(showGeo ? th('City, country','country',s)+th('Blacklist','repN',s) : '')+th('Requests','count',s,true)+th('Peak/min','peak',s,true)+'<th>Status mix</th>'+
     th('Errors','err',s,true)+th('Err %','errPct',s,true)+
     th('Avg ms','avgTt',s,true)+th('p95 ms','p95',s,true)+
     th('First seen','first',s)+th('Last seen','last',s)+
     th(altLabel,'topAlt',s)
   }</tr></thead><tbody>`;
   for (const a of slice){
-    const t = ts => (ts && ts!==Infinity) ? fShort(ts) : '—';
+    const t = ts => (ts && ts!==Infinity) ? new Date(ts).toISOString().slice(5,16).replace('T',' ') : '—';
     h += `<tr><td class="wrap" style="max-width:${kind==='ip'?'180':'420'}px">
         <a class="link" data-${kind}="${esc(a.key)}">${esc(a.key)}</a></td>
-      <td class="num">${fmt(a.count)}</td><td>${mixBar(a)}</td>
+      ${showGeo ? `<td class="clip" title="${esc(a.country)}">${esc(a.country)||'—'}</td><td class="clip${/^Listed/.test(a.rep)?' hot':''}" title="${esc(a.rep)}">${esc(a.rep)||'—'}</td>` : ''}
+      <td class="num">${fmt(a.count)}</td><td class="num">${fmt(a.peak)}</td><td>${mixBar(a)}</td>
       <td class="num">${fmt(a.err)}</td>
       <td class="num"${a.errPct>=25?' style="color:var(--server)"':''}>${a.errPct.toFixed(1)}%</td>
       <td class="num">${fmt(a.avgTt)}</td><td class="num">${fmt(a.p95)}</td>
@@ -710,12 +938,73 @@ function renderAgg(list, label, kind, altLabel){
   $('#foot').innerHTML = `${fmt(list.length)} unique ${noun}${list.length>1000?' (showing top 1,000 by current sort)':''} · click one to see its requests`;
 }
 
+/* ---------- logins (brute force / lockout triage) ---------- */
+function renderLogins(all){
+  const list = all.filter(isLogin);
+  const byTime = loginView === 'time', bms = loginBucket * 60000;
+  const m = new Map();
+  for (const r of list){
+    const k = byTime ? (r.ts ? Math.floor(r.ts / bms) * bms : null) : r.ip;
+    if (k === null || k === '') continue;
+    let a = m.get(k);
+    if (!a){ a = {key:k, attempts:0, fail:0, ok:0, ips:new Set(), first:Infinity, last:0, mins:new Map()}; m.set(k, a); }
+    a.attempts++; loginOk(r) ? a.ok++ : a.fail++;
+    a.ips.add(r.ip);
+    if (r.ts){
+      if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts;
+      const mk = Math.floor(r.ts / 60000); a.mins.set(mk, (a.mins.get(mk) || 0) + 1);
+    }
+  }
+  const showGeo = !byTime && ipDataOn();
+  const aggs = [...m.values()].map(a => {
+    const o = {...a, failPct: a.fail / a.attempts * 100, uips: a.ips.size, peak: Math.max(0, ...a.mins.values())};
+    if (showGeo){ const g = geoOf(a.key); o.country = geoCountry(g); o.rep = geoRep(g); o.repN = g.score; }
+    return o;
+  });
+  const s = sort[byTime ? 'logt' : 'logi'];
+  sortBy(aggs, s);
+
+  const t = ts => (ts && ts !== Infinity) ? new Date(ts).toISOString().slice(5,16).replace('T',' ') : '—';
+  const hot = a => a.attempts >= 5 && a.failPct >= 50;
+  let h = `<div class="ltools">
+    <label>Login URL regex <input id="loginRe" value="${esc(loginSrc)}" spellcheck="false" aria-label="Login URL regex"></label>
+    <span class="seg"><button class="chip${byTime?' on':''}" data-lv="time">By time</button><button class="chip${byTime?'':' on'}" data-lv="ip">By IP</button></span>
+    ${byTime ? `<label>Bucket <select id="loginBucket">${[1,5,10,15,30,60].map(n => `<option value="${n}"${n===loginBucket?' selected':''}>${n} min</option>`).join('')}</select></label>` : ''}
+    <span class="hint">Counts POSTs to matching URLs. 302/303 = success; anything else = failed.</span></div>`;
+  if (!aggs.length){
+    h += '<div class="empty">No login attempts match. Check the regex or the filters.</div>';
+  } else if (byTime){
+    h += `<table><thead><tr>${th('Time (UTC)','key',s)+th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+
+      th('Succeeded','ok',s,true)+th('Fail %','failPct',s,true)+'<th>Success / fail</th>'+th('Unique IPs','uips',s,true)}</tr></thead><tbody>`;
+    for (const a of aggs.slice(0, 2000)) h += `<tr><td><a class="link" data-t="${a.key}" title="Show the IPs in this window">${t(a.key)}</a></td>
+      <td class="num">${fmt(a.attempts)}</td><td class="num">${fmt(a.fail)}</td><td class="num">${fmt(a.ok)}</td>
+      <td class="num${hot(a)?' hot':''}">${a.failPct.toFixed(1)}%</td><td>${mixBar({c5:a.fail, c2:a.ok, c3:0, c4:0, c0:0})}</td>
+      <td class="num">${fmt(a.uips)}</td></tr>`;
+    h += '</tbody></table>';
+  } else {
+    h += `<table><thead><tr>${th('Client IP','key',s)+(showGeo ? th('City, country','country',s)+th('Blacklist','repN',s) : '')+
+      th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+th('Succeeded','ok',s,true)+th('Fail %','failPct',s,true)+
+      th('Peak/min','peak',s,true)+th('First seen','first',s)+th('Last seen','last',s)}</tr></thead><tbody>`;
+    for (const a of aggs.slice(0, 2000)) h += `<tr><td><a class="link" data-ip="${esc(a.key)}">${esc(a.key)}</a></td>
+      ${showGeo ? `<td class="clip" title="${esc(a.country)}">${esc(a.country)||'—'}</td><td class="clip${/^Listed/.test(a.rep)?' hot':''}" title="${esc(a.rep)}">${esc(a.rep)||'—'}</td>` : ''}
+      <td class="num">${fmt(a.attempts)}</td><td class="num">${fmt(a.fail)}</td><td class="num">${fmt(a.ok)}</td>
+      <td class="num${hot(a)?' hot':''}">${a.failPct.toFixed(1)}%</td><td class="num">${fmt(a.peak)}</td>
+      <td>${t(a.first)}</td><td>${t(a.last)}</td></tr>`;
+    h += '</tbody></table>';
+  }
+  $('#panel').innerHTML = h;
+  const fails = list.filter(r => !loginOk(r)).length;
+  $('#foot').innerHTML = `${fmt(list.length)} login attempts · ${fmt(fails)} failed (${list.length ? (fails/list.length*100).toFixed(1) : 0}%) · ` +
+    `${fmt(new Set(list.map(r => r.ip)).size)} IPs · ${byTime ? 'click a time to list its IPs' : 'click an IP to see its requests'}`;
+}
+
 /* ---------- CSV export ---------- */
 function exportCsv(){
   const list = filtered();
   const cols = ['date','time','ip','method','uri','qs','status','sub','win32','tt','ua','ref','user','file'];
+  if (ipDataOn()) cols.splice(3, 0, 'location', 'blacklist');
   const csv = [cols.join(',')].concat(list.map(r =>
-    cols.map(c => { const v = String(r[c] ?? ''); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }).join(',')
+    cols.map(c => { const v = String(c==='location' ? geoCountry(geoOf(r.ip)) : c==='blacklist' ? geoRep(geoOf(r.ip)) : (r[c] ?? '')); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }).join(',')
   )).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
@@ -728,10 +1017,20 @@ $('#btnAdd').onclick = ()=> $('#fileInput').click();
 $('#btnBrowse').onclick = ()=> $('#fileInput').click();
 $('#fileInput').onchange = e => { loadFiles([...e.target.files]); e.target.value=''; };
 $('#btnCsv').onclick = exportCsv;
+$('#btnLookup').onclick = () => { updateIpDataUi(); $('#ipDlg').showModal(); };
+$('#btnBl').onclick = updateBlacklists;
+$('#btnCopyCmd').onclick = async e => {
+  try { await navigator.clipboard.writeText($('#dbipCmd').textContent); e.target.textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren($('#dbipCmd')); e.target.textContent = 'Press Ctrl+C'; }
+  setTimeout(() => e.target.textContent = 'Copy', 2000);
+};
+$('#btnGeoFile').onclick = () => $('#geoInput').click();
+$('#geoInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importGeo(f); };
 $('#btnClear').onclick = ()=>{
-  rows=[]; files=[]; drillIp=drillUa=drillUri=null; timeLo=timeHi=null; query=''; method=''; page=0;
+  rows=[]; files=[]; fieldNames=new Set(); drillIp=drillUa=drillUri=null; timeLo=timeHi=null; query=''; qTerms=[]; method=''; site=''; country=''; page=0;
+  ipField='c-ip'; ipFieldPicked=false;
   $('#search').value=''; $('#main').classList.remove('active');
-  $('#dropzone').style.display='block'; $('#btnCsv').hidden=true; $('#btnClear').hidden=true;
+  $('#dropzone').style.display='block'; $('#btnCsv').hidden=true; $('#btnClear').hidden=true; 
 };
 
 const dz = $('#dropzone');
@@ -748,8 +1047,12 @@ window.addEventListener('resize', () => {
 let debounce;
 $('#search').addEventListener('input', e => {
   clearTimeout(debounce);
-  debounce = setTimeout(()=>{ query = e.target.value.trim(); page=0; render(); }, 150);
+  debounce = setTimeout(()=>{ query = e.target.value.trim(); qTerms = parseQuery(query); page=0; render(); }, 150);
 });
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && rows.length && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)){ e.preventDefault(); $('#search').focus(); }
+});
+$('#siteSel').onchange = e => { site = e.target.value; page=0; render(); };
 $('#statusChips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
   const c = b.dataset.c;
@@ -762,16 +1065,12 @@ $('#statusChips').addEventListener('click', e => {
   });
   page=0; render();
 });
+$('#countrySel').onchange = e => { country = e.target.value; page=0; render(); };
 $('#methodSel').onchange = e => { method = e.target.value; page=0; render(); };
-$('#tzBtn').onclick = () => {
-  useLocal = !useLocal;
-  const b = $('#tzBtn');
-  b.textContent = useLocal ? tzLabel() : 'UTC';
-  b.setAttribute('aria-pressed', useLocal);
-  b.title = useLocal
-    ? 'Showing local time (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ') — click for UTC'
-    : 'Showing UTC (as logged) — click for local time';
-  if (rows.length) render();
+$('#ipSel').onchange = e => {
+  ipField = e.target.value; ipFieldPicked = true;
+  rows.forEach(r => r.ip = fieldVal(r, ipField));
+  drillIp = null; page=0; render();
 };
 document.querySelector('.tabs').addEventListener('click', e => {
   const b = e.target.closest('.tab'); if (!b) return;
@@ -780,16 +1079,28 @@ document.querySelector('.tabs').addEventListener('click', e => {
   render();
 });
 $('#panel').addEventListener('click', e => {
+  const lv = e.target.closest('[data-lv]');
+  if (lv){ loginView = lv.dataset.lv; render(); return; }
   const a = e.target.closest('a.link'); if (!a) return;
+  if (a.dataset.t !== undefined){ // login time bucket: narrow the time window, switch to per-IP view
+    timeLo = +a.dataset.t; timeHi = timeLo + loginBucket * 60000 - 1; loginView = 'ip'; page=0; render(); return;
+  }
   if (a.dataset.ip !== undefined){ drillIp = a.dataset.ip; tab='requests'; }
   if (a.dataset.ua !== undefined){ drillUa = a.dataset.ua; tab='requests'; }
   if (a.dataset.uri !== undefined){ drillUri = a.dataset.uri; tab='requests'; }
   document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x.dataset.tab==='requests'));
   page=0; render();
 });
+$('#panel').addEventListener('change', e => {
+  if (e.target.id === 'loginBucket'){ loginBucket = +e.target.value; render(); }
+  if (e.target.id === 'loginRe'){
+    try { loginRe = new RegExp(e.target.value || '(?!)', 'i'); loginSrc = e.target.value; render(); }
+    catch (err){ alert('Invalid regex: ' + err.message); e.target.value = loginSrc; }
+  }
+});
 $('#panel').addEventListener('click', e => {
   const h = e.target.closest('th[data-k]'); if (!h) return;
-  const s = sort[tab] || sort.requests;
+  const s = tab === 'logins' ? sort[loginView === 'time' ? 'logt' : 'logi'] : (sort[tab] || sort.requests);
   if (s.key === h.dataset.k) s.dir *= -1; else { s.key = h.dataset.k; s.dir = tab==='requests'?1:-1; }
   render();
 });
