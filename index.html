@@ -210,7 +210,7 @@
   <button class="btn" id="btnLookup" title="City, country and blacklist data for client IPs (looked up locally)">IP data</button>
   <button class="btn" id="btnCsv" hidden>Export filtered CSV</button>
   <button class="btn primary" id="btnAdd">Open log files</button>
-  <input type="file" id="fileInput" multiple accept=".log,.txt,.mmdb,.gz,text/plain">
+  <input type="file" id="fileInput" multiple accept=".log,.txt,.mmdb,.gz,.zip,.tgz,.tar,text/plain,application/gzip,application/zip,application/x-tar">
 </header>
 
 <dialog id="ipDlg">
@@ -245,6 +245,7 @@
 <div id="dropzone">
   <h2>Drop IIS log files here</h2>
   <p>W3C extended format (<code>u_ex*.log</code>) — multiple files supported, fields detected per file.</p>
+  <p><code>.zip</code>, <code>.gz</code> and <code>.tar</code> archives are unpacked automatically.</p>
   <p>Nothing leaves your machine; parsing is fully client-side.</p>
   <div class="actions">
     <button class="btn primary" id="btnBrowse">Browse files</button>
@@ -266,6 +267,7 @@
     <select id="siteSel" aria-label="Site (first path segment)"><option value="">All sites</option></select>
     <select id="countrySel" aria-label="Country" title="Needs the location database (IP data)" hidden></select>
     <select id="methodSel"><option value="">All methods</option></select>
+    <button class="btn" id="tzBtn" aria-pressed="false" title="Toggle timestamp timezone (log files are UTC)">UTC</button>
     <select id="ipSel" title="Log field used as the client IP" aria-label="Client IP field"></select>
     <span class="filelist" id="fileList"></span>
   </div>
@@ -324,6 +326,22 @@ const WIN32 = {
 const decSub = r => (r.status && r.sub !== '') ? SUB[r.status + '.' + r.sub] : undefined;
 
 const $ = s => document.querySelector(s);
+let useLocal = false;
+const pad = n => String(n).padStart(2,'0');
+function dtP(ts){
+  const d = new Date(ts);
+  return useLocal
+    ? {y:d.getFullYear(), mo:d.getMonth()+1, da:d.getDate(), h:d.getHours(), mi:d.getMinutes(), s:d.getSeconds()}
+    : {y:d.getUTCFullYear(), mo:d.getUTCMonth()+1, da:d.getUTCDate(), h:d.getUTCHours(), mi:d.getUTCMinutes(), s:d.getUTCSeconds()};
+}
+const fDate = ts => { const p = dtP(ts); return p.y+'-'+pad(p.mo)+'-'+pad(p.da); };
+const fTime = ts => { const p = dtP(ts); return pad(p.h)+':'+pad(p.mi)+':'+pad(p.s); };
+const fShort = (ts, sec) => { const p = dtP(ts); return pad(p.mo)+'-'+pad(p.da)+' '+pad(p.h)+':'+pad(p.mi)+(sec?':'+pad(p.s):''); };
+function tzLabel(){
+  if (!useLocal) return 'UTC';
+  const off = -new Date().getTimezoneOffset(), s = off >= 0 ? '+' : '-', a = Math.abs(off);
+  return 'UTC' + s + Math.floor(a/60) + (a%60 ? ':'+pad(a%60) : '');
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => n.toLocaleString('en-AU');
 
@@ -375,8 +393,95 @@ function parseText(text, fname){
   return out;
 }
 
+/* ---------- archive intake (.gz / .zip / .tar) ---------- */
+const td = new TextDecoder();
+async function decompress(u8, format){
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream(format));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+const looksLikeTar = u8 => u8.length > 262 && td.decode(u8.subarray(257, 262)) === 'ustar';
+function parseTar(u8){
+  const entries = [];
+  let o = 0;
+  while (o + 512 <= u8.length){
+    const name = td.decode(u8.subarray(o, o + 100)).replace(/\0.*$/, '');
+    if (!name) break;
+    const size = parseInt(td.decode(u8.subarray(o + 124, o + 136)).replace(/\0.*$/, '').trim(), 8) || 0;
+    const type = String.fromCharCode(u8[o + 156]);
+    if (type === '0' || type === '\0' || type === '') entries.push({name, data: u8.subarray(o + 512, o + 512 + size)});
+    o += 512 + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+}
+async function unzip(u8){
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  // find End Of Central Directory record (scan back through max comment length)
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--){
+    if (dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('not a zip file');
+  const count = dv.getUint16(eocd + 10, true);
+  let o = dv.getUint32(eocd + 16, true);
+  const entries = [];
+  for (let i = 0; i < count; i++){
+    if (dv.getUint32(o, true) !== 0x02014b50) break;
+    const method = dv.getUint16(o + 10, true),
+          compSize = dv.getUint32(o + 20, true),
+          nameLen = dv.getUint16(o + 28, true),
+          extraLen = dv.getUint16(o + 30, true),
+          commentLen = dv.getUint16(o + 32, true),
+          localOff = dv.getUint32(o + 42, true),
+          name = td.decode(u8.subarray(o + 46, o + 46 + nameLen));
+    o += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/')) continue;                       // directory
+    if (compSize === 0xFFFFFFFF || localOff === 0xFFFFFFFF) // zip64
+      { entries.push({name, err: 'zip64 not supported'}); continue; }
+    const lnl = dv.getUint16(localOff + 26, true), lel = dv.getUint16(localOff + 28, true);
+    const start = localOff + 30 + lnl + lel;
+    const comp = u8.subarray(start, start + compSize);
+    if (method === 0) entries.push({name, data: comp});
+    else if (method === 8) entries.push({name, data: await decompress(comp, 'deflate-raw')});
+    else entries.push({name, err: 'unsupported compression method ' + method});
+  }
+  return entries;
+}
+async function extractTexts(f){
+  const n = f.name.toLowerCase();
+  const isGz = n.endsWith('.gz') || n.endsWith('.tgz'),
+        isZip = n.endsWith('.zip'), isTar = n.endsWith('.tar');
+  if (!isGz && !isZip && !isTar) return [{name: f.name, text: await f.text()}];
+  if (!window.DecompressionStream){
+    files.push(f.name + " (this browser can't unpack archives — extract it first)"); return [];
+  }
+  try {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    let entries;
+    if (isZip) entries = await unzip(buf);
+    else {
+      const data = isGz ? await decompress(buf, 'gzip') : buf;
+      if (findMmdb(data) >= 0){ await importGeo(f); $('#busy').hidden = false; return []; } // location database without .mmdb in its name
+      entries = (isTar || n.endsWith('.tar.gz') || n.endsWith('.tgz') || looksLikeTar(data))
+        ? parseTar(data)
+        : [{name: f.name.replace(/\.gz$/i, ''), data}];
+    }
+    const out = [];
+    let skipped = 0;
+    for (const e of entries){
+      if (e.err){ files.push(f.name + ' → ' + e.name + ' (' + e.err + ')'); continue; }
+      if (!/\.(log|txt)$/i.test(e.name)){ skipped++; continue; }
+      out.push({name: f.name + ' → ' + e.name.split('/').pop(), text: td.decode(e.data)});
+    }
+    if (!out.length) files.push(f.name + ' (no .log/.txt entries' + (skipped ? ' — ' + skipped + ' other file' + (skipped>1?'s':'') + ' skipped' : '') + ')');
+    return out;
+  } catch (err){
+    files.push(f.name + " (couldn't unpack: " + err.message + ')');
+    return [];
+  }
+}
+
 async function loadFiles(list){
-  const geoFiles = list.filter(f => /\.(mmdb|gz)$/i.test(f.name));
+  const geoFiles = list.filter(f => /\.mmdb(\.gz)?$/i.test(f.name));
   for (const f of geoFiles) await importGeo(f);
   list = list.filter(f => !geoFiles.includes(f));
   if (!list.length) return;
@@ -387,17 +492,23 @@ async function loadFiles(list){
   await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30))); // let the overlay paint
   try {
     for (const f of list){
-      const text = await f.text();
-      const parsed = parseText(text, f.name);
-      if (parsed.length){ rows = rows.concat(parsed); files.push(f.name + ' (' + fmt(parsed.length) + ')'); }
-      else files.push(f.name + ' (no data rows — is it W3C format with a #Fields line?)');
+      for (const t of await extractTexts(f)){
+        const parsed = parseText(t.text, t.name);
+        if (parsed.length){ rows = rows.concat(parsed); files.push(t.name + ' (' + fmt(parsed.length) + ')'); }
+        else files.push(t.name + ' (no data rows — is it W3C format with a #Fields line?)');
+      }
     }
     // Behind a proxy/CDN, c-ip is the proxy. Prefer the real-client header if it was logged.
     if (!ipFieldPicked){
       const pref = ['cf-connecting-ip','true-client-ip','x-forwarded-for','cs(x-forwarded-for)','x-real-ip'].find(f => fieldNames.has(f));
       if (pref && pref !== ipField){ ipField = pref; rows.forEach(r => r.ip = fieldVal(r, ipField)); }
     }
-    activate();
+    if (rows.length || $('#main').classList.contains('active')) activate();
+    else if (files.length){
+      let note = $('#dzNote');
+      if (!note){ note = document.createElement('p'); note.id = 'dzNote'; note.setAttribute('role','alert'); note.style.cssText = 'margin-top:14px;color:var(--client)'; $('#dropzone').appendChild(note); }
+      note.textContent = files[files.length - 1];
+    }
   } finally {
     busy.hidden = true;
     $('#btnAdd').disabled = false; $('#btnBrowse').disabled = false;
@@ -444,18 +555,22 @@ function v6bytes(ip){
   return out;
 }
 
+// Offset of the metadata marker "\xAB\xCD\xEFMaxMind.com" (last 128 KB), or -1 if this is not a .mmdb file
+function findMmdb(u){
+  const mk = [0xAB,0xCD,0xEF,77,97,120,77,105,110,100,46,99,111,109], stop = Math.max(0, u.length - 131072);
+  outer: for (let i = u.length - mk.length; i >= stop; i--){ for (let k = 0; k < mk.length; k++) if (u[i+k] !== mk[k]) continue outer; return i + mk.length; }
+  return -1;
+}
+
 // Minimal MaxMind DB (.mmdb) reader: https://maxmind.github.io/MaxMind-DB/
 class Mmdb {
   constructor(buf){
     const u = this.u = new Uint8Array(buf);
     this.td = new TextDecoder();
-    const mk = [0xAB,0xCD,0xEF,77,97,120,77,105,110,100,46,99,111,109]; // \xAB\xCD\xEFMaxMind.com
-    const stop = Math.max(0, u.length - 131072);
-    let i = u.length - mk.length;
-    outer: for (; i >= stop; i--){ for (let k = 0; k < mk.length; k++) if (u[i+k] !== mk[k]) continue outer; break; }
-    if (i < stop) throw new Error('not a MaxMind DB (.mmdb) file');
+    const start = findMmdb(u);
+    if (start < 0) throw new Error('not a MaxMind DB (.mmdb) file');
     this.dataBase = 0;
-    this.meta = this.decode(i + mk.length)[0];
+    this.meta = this.decode(start)[0];
     const m = this.meta;
     this.nodeCount = m.node_count; this.rs = m.record_size; this.nodeBytes = this.rs / 4;
     if (![24,28,32].includes(this.rs)) throw new Error('unsupported record size ' + this.rs);
@@ -741,7 +856,7 @@ function renderCards(list){
   const s5 = list.filter(r=>r.cls==='5').length;
   let lo=Infinity, hi=0;
   for (const r of list){ if(r.ts){ if(r.ts<lo)lo=r.ts; if(r.ts>hi)hi=r.ts; } }
-  const range = (lo!==Infinity&&hi) ? new Date(lo).toISOString().slice(0,16).replace('T',' ')+' → '+new Date(hi).toISOString().slice(11,16)+' UTC' : '—';
+  const range = (lo!==Infinity&&hi) ? fShort(lo)+' → '+fShort(hi)+' '+tzLabel() : '—';
   $('#cards').innerHTML = `
     <div class="card"><div class="k">Requests (filtered)</div><div class="v">${fmt(list.length)} <small>of ${fmt(rows.length)}</small></div></div>
     <div class="card"><div class="k">Unique client IPs</div><div class="v">${fmt(uIp)}</div></div>
@@ -757,8 +872,7 @@ function renderDrill(){
   if (drillUa) h += `<span class="tag">user-agent = <span>${esc(drillUa)}</span><button data-x="ua" aria-label="Remove UA filter">×</button></span>`;
   if (drillUri) h += `<span class="tag">uri-stem = <span>${esc(drillUri)}</span><button data-x="uri" aria-label="Remove endpoint filter">×</button></span>`;
   if (timeLo !== null){
-    const f = ts => new Date(ts).toISOString().slice(5,19).replace('T',' ');
-    h += `<span class="tag">time = <span>${f(timeLo)} → ${f(timeHi)} UTC</span><button data-x="time" aria-label="Remove time filter">×</button></span>`;
+    h += `<span class="tag">time = <span>${fShort(timeLo,1)} → ${fShort(timeHi,1)} ${tzLabel()}</span><button data-x="time" aria-label="Remove time filter">×</button></span>`;
   }
   $('#drill').innerHTML = h;
 }
@@ -796,7 +910,7 @@ function renderTimeline(){
     }
   });
   const t2x = ts => (ts - lo) / span * W;
-  const fT = ts => new Date(ts).toISOString().slice(5,16).replace('T',' ');
+  const fT = ts => fShort(ts);
   let sel = '';
   if (timeLo !== null){
     const x1 = Math.max(0, t2x(timeLo)), x2 = Math.min(W, t2x(timeHi));
@@ -808,7 +922,7 @@ function renderTimeline(){
     <rect id="tlDrag" x="0" y="0" width="0" height="${top+plotH}" fill="rgba(240,168,54,.18)" stroke="var(--accent)" stroke-width="1" visibility="hidden"/>
     <text class="axis" x="6" y="${H-7}">${fT(lo)}</text>
     ${narrow?'':`<text class="axis" x="${W/2}" y="${H-7}" text-anchor="middle">${fT(lo+span/2)}</text>`}
-    <text class="axis" x="${W-6}" y="${H-7}" text-anchor="end">${fT(hi)} UTC</text>
+    <text class="axis" x="${W-6}" y="${H-7}" text-anchor="end">${fT(hi)} ${tzLabel()}</text>
     ${timeLo===null?`<text class="cap" x="${W-8}" y="${top+12}" text-anchor="end">drag to select a time window</text>`:''}
   </svg>`;
   tlMeta = { lo, hi, span, W };
@@ -874,7 +988,7 @@ function renderRequests(list){
   }</tr></thead><tbody>`;
   for (const r of slice){
     const sd = decSub(r), wd = r.win32 !== '' ? WIN32[r.win32] : undefined;
-    h += `<tr><td>${esc(r.date)}</td><td>${esc(r.time)}</td>
+    h += `<tr><td>${r.ts?fDate(r.ts):esc(r.date)}</td><td>${r.ts?fTime(r.ts):esc(r.time)}</td>
       <td><a class="link" data-ip="${esc(r.ip)}">${esc(r.ip)||'—'}</a></td>
       <td>${esc(r.method)}</td>
       <td class="wrap"><a class="link" data-uri="${esc(r.uri)}">${esc(r.uri)}</a>${r.qs?'<span style="color:var(--faint)">?'+esc(r.qs)+'</span>':''}</td>
@@ -920,7 +1034,7 @@ function renderAgg(list, label, kind, altLabel){
     th(altLabel,'topAlt',s)
   }</tr></thead><tbody>`;
   for (const a of slice){
-    const t = ts => (ts && ts!==Infinity) ? new Date(ts).toISOString().slice(5,16).replace('T',' ') : '—';
+    const t = ts => (ts && ts!==Infinity) ? fShort(ts) : '—';
     h += `<tr><td class="wrap" style="max-width:${kind==='ip'?'180':'420'}px">
         <a class="link" data-${kind}="${esc(a.key)}">${esc(a.key)}</a></td>
       ${showGeo ? `<td class="clip" title="${esc(a.country)}">${esc(a.country)||'—'}</td><td class="clip${/^Listed/.test(a.rep)?' hot':''}" title="${esc(a.rep)}">${esc(a.rep)||'—'}</td>` : ''}
@@ -964,7 +1078,7 @@ function renderLogins(all){
   const s = sort[byTime ? 'logt' : 'logi'];
   sortBy(aggs, s);
 
-  const t = ts => (ts && ts !== Infinity) ? new Date(ts).toISOString().slice(5,16).replace('T',' ') : '—';
+  const t = ts => (ts && ts !== Infinity) ? fShort(ts) : '—';
   const hot = a => a.attempts >= 5 && a.failPct >= 50;
   let h = `<div class="ltools">
     <label>Login URL regex <input id="loginRe" value="${esc(loginSrc)}" spellcheck="false" aria-label="Login URL regex"></label>
@@ -974,7 +1088,7 @@ function renderLogins(all){
   if (!aggs.length){
     h += '<div class="empty">No login attempts match. Check the regex or the filters.</div>';
   } else if (byTime){
-    h += `<table><thead><tr>${th('Time (UTC)','key',s)+th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+
+    h += `<table><thead><tr>${th('Time ('+tzLabel()+')','key',s)+th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+
       th('Succeeded','ok',s,true)+th('Fail %','failPct',s,true)+'<th>Success / fail</th>'+th('Unique IPs','uips',s,true)}</tr></thead><tbody>`;
     for (const a of aggs.slice(0, 2000)) h += `<tr><td><a class="link" data-t="${a.key}" title="Show the IPs in this window">${t(a.key)}</a></td>
       <td class="num">${fmt(a.attempts)}</td><td class="num">${fmt(a.fail)}</td><td class="num">${fmt(a.ok)}</td>
@@ -1067,6 +1181,16 @@ $('#statusChips').addEventListener('click', e => {
 });
 $('#countrySel').onchange = e => { country = e.target.value; page=0; render(); };
 $('#methodSel').onchange = e => { method = e.target.value; page=0; render(); };
+$('#tzBtn').onclick = () => {
+  useLocal = !useLocal;
+  const b = $('#tzBtn');
+  b.textContent = useLocal ? tzLabel() : 'UTC';
+  b.setAttribute('aria-pressed', useLocal);
+  b.title = useLocal
+    ? 'Showing local time (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ') — click for UTC'
+    : 'Showing UTC (as logged) — click for local time';
+  if (rows.length) render();
+};
 $('#ipSel').onchange = e => {
   ipField = e.target.value; ipFieldPicked = true;
   rows.forEach(r => r.ip = fieldVal(r, ipField));
