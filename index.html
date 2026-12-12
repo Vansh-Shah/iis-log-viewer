@@ -377,6 +377,7 @@ function parseText(text, fname){
       qs: dash(g('cs-uri-query')),
       port: dash(g('s-port')),
       user: dash(g('cs-username')),
+      cip: dash(g('c-ip')),   // connecting address, whatever field is shown as the client IP
       raw: p, map,
       ua,
       ref: dash(g('cs(referer)')).replace(/\+/g,' '),
@@ -753,6 +754,108 @@ function updateIpDataUi(){
   for (const L of LISTS){ const s = await idb.get('list:' + L.id); if (s) parseList(L, s.text, s.date); }
   updateIpDataUi(); if (rows.length) render();
 })();
+
+/* ---------- threat detection ---------- */
+// Log patterns for the two December 2026 IIS flaws, based on Elastic, Huntress and Recon InfoSec write-ups.
+// They show that something was tried; a log alone cannot prove it worked.
+const PATCH_NEM = 'Install the .NET Framework update for CVE-2026-142748, then restart the server.';
+const PATCH_BLEED = 'Install the 8 December 2026 Windows update for CVE-2026-145705 and restart. Until then, turning off HTTP/2 and HTTP/3 stops the leak.';
+const HUNT_NEM = [PATCH_NEM,
+  'On the server, look for w3wp.exe starting cmd, PowerShell or vbc.exe around these times.',
+  'If it was unpatched at the time, keep the logs, check for web shells, then change machine keys and connection string passwords.'];
+const RULES = {
+  nemesis: {sev:'high', name:'NemesIIS attack attempt', cve:'CVE-2026-142748',
+    what:'Requests shaped like the NemesIIS exploit, which can run an attacker\'s code on ASP.NET sites without a login. Any status code can follow a successful attack, so an error does not mean you were safe.', next:HUNT_NEM},
+  readHigh: {sev:'high', name:'NemesIIS output file read', cve:'CVE-2026-142748',
+    what:'Someone asked for a file named like the ones NemesIIS attackers use to collect command output, on a server that also saw attack attempts. A 200 status is a strong sign that commands ran.', next:HUNT_NEM},
+  bleed: {sev:'high', name:'IIS2Bleed likely', cve:'CVE-2026-145705',
+    what:'A probe for a hidden short file name and a partial download that ended with a memory access error (Win32 998), from the same client within 30 seconds. This pair matches an attack that leaks server memory, including secrets in web.config.',
+    next:[PATCH_BLEED, 'Change the machine keys and any passwords stored in web.config.', 'Check for later activity from the same client.']},
+  read: {sev:'medium', name:'Possible NemesIIS output file read', cve:'CVE-2026-142748',
+    what:'A request for a file named like NemesIIS command output (o_ plus six characters). No attack attempt was seen on the same server, so this may be an ordinary file.',
+    next:['Check whether your site really has a file with this name.', PATCH_NEM]},
+  bleedMaybe: {sev:'medium', name:'IIS2Bleed possible', cve:'CVE-2026-145705',
+    what:'A client probed for short file names and later received partial downloads. Video players and download tools also cause partial downloads, so this needs a closer look.',
+    next:[PATCH_BLEED, 'Open the requests and check whether the partial downloads look normal for your site.']},
+  scan: {sev:'low', name:'Short file name scanning', cve:'',
+    what:'A client guessed old-style 8.3 short names such as WEB~1.CON. Scanners do this all the time, and these requests returned 404.',
+    next:['No urgent action if the server is patched. Blocking ~ in request filtering stops this kind of scan.']}
+};
+const SEV = {high:3, medium:2, low:1};
+
+// Undo up to three layers of %XX / %uXXXX encoding. Invalid UTF-8 falls back to single bytes.
+function decodeUrl(s){
+  s = s.replace(/\+/g, ' ');
+  for (let i = 0; i < 3 && s.includes('%'); i++){
+    const d = s.replace(/%u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/(?:%[0-9a-f]{2})+/gi, m => { try { return decodeURIComponent(m); } catch { return m.replace(/%(..)/g, (_, h) => String.fromCharCode(parseInt(h, 16))); } });
+    if (d === s) break;
+    s = d;
+  }
+  return s;
+}
+// Each pattern must appear after the previous one. Done step by step so a hostile URL can't cause slow regex backtracking.
+const BREAKOUT = [/["\u0093\u0094\u201c\u201d\uff02]/, /[,\uff0c]/, /[)\uff09]/, /[\n\r\u0085\u2026\u2028\u2029]/];
+function inOrder(s, pats){
+  for (const p of pats){ const i = s.search(p); if (i < 0) return false; s = s.slice(i + 1); }
+  return true;
+}
+const VB_WRAPPER = /shared\s+sub\s+new\b|sub\s+r\(__ctrl\)|#(?:const|if)\s+p\s*=/i;
+function isNemesis(r){
+  const stem = decodeUrl(r.uri), url = r.qs ? stem + '?' + decodeUrl(r.qs) : stem;
+  if (/aspnet_webadmin/i.test(url) && (/winsxs/i.test(url) || url.includes('...'))) return true;
+  if (VB_WRAPPER.test(stem)) return true;
+  return /[\/\\]\.{2,}[ \t\v]*[\/\\]/.test(url) && (inOrder(url, BREAKOUT) || VB_WRAPPER.test(url));
+}
+const isOutputRead = r => /\/o_[a-z0-9]{6}\.txt$/i.test(r.uri);
+const isShortName = r => r.status === '404' && /[^\/]~\d{1,2}(?=[.*\/]|$)/.test(decodeUrl(r.uri));
+
+// Is any time in the sorted array within ms of ts?
+function near(times, ts, ms){
+  if (!times) return false;
+  let a = 0, b = times.length;
+  while (a < b){ const m = (a + b) >> 1; if (times[m] < ts - ms) a = m + 1; else b = m; }
+  return a < times.length && times[a] <= ts + ms;
+}
+// Sets r.hits (rule ids) on every row. Looks at all rows, because the IIS2Bleed rules pair requests up.
+function detectThreats(all){
+  const tag = (r, id) => (r.hits ||= []).push(id);
+  const attacked = new Set(), shorts = [], partials = [];
+  for (const r of all){
+    r.hits = undefined;
+    if (isNemesis(r)){ tag(r, 'nemesis'); attacked.add(r.sip); }
+    if (r.status === '206') partials.push(r);
+    else if (isShortName(r)) shorts.push(r);
+  }
+  for (const r of all) if (isOutputRead(r)) tag(r, attacked.has(r.sip) ? 'readHigh' : 'read');
+  if (!shorts.length) return;
+
+  // Likely: match on the connecting address or the shown client IP, so a forged proxy header can't hide the pair.
+  const keys = r => [r.cip && 'c ' + r.sip + ' ' + r.cip, r.ip && 'i ' + r.sip + ' ' + r.ip].filter(Boolean);
+  const index = list => {
+    const m = new Map();
+    for (const r of list) if (r.ts) for (const k of keys(r)){ if (!m.has(k)) m.set(k, []); m.get(k).push(r.ts); }
+    for (const t of m.values()) t.sort((x, y) => x - y);
+    return m;
+  };
+  const probes = shorts.filter(r => r.win32 === '0'), leaks = partials.filter(r => r.win32 === '998');
+  const probeAt = index(probes), leakAt = index(leaks), likely = new Set();
+  for (const r of probes) if (r.ts && keys(r).some(k => near(leakAt.get(k), r.ts, 30000))) likely.add(r);
+  for (const r of leaks) if (r.ts && keys(r).some(k => near(probeAt.get(k), r.ts, 30000))) likely.add(r);
+  for (const r of likely) tag(r, 'bleed');
+
+  // Possible: any later partial download by a client that probed short names. Otherwise it is just scanning.
+  const client = r => r.sip + ' ' + r.ip, first = new Map(), maybe = new Set();
+  for (const r of shorts) if (!likely.has(r) && r.ts && r.ts < (first.get(client(r)) ?? Infinity)) first.set(client(r), r.ts);
+  for (const r of partials) if (!likely.has(r) && r.ts >= (first.get(client(r)) ?? Infinity)){ tag(r, 'bleedMaybe'); maybe.add(client(r)); }
+  for (const r of shorts) if (!likely.has(r)) tag(r, maybe.has(client(r)) ? 'bleedMaybe' : 'scan');
+}
+// Fields the rules need that at least one loaded file did not log
+function missingFields(all){
+  const maps = new Set(all.map(r => r.map));
+  return ['c-ip','cs-uri-stem','cs-uri-query','sc-status','sc-win32-status'].filter(f => [...maps].some(m => m[f] === undefined));
+}
+/* ---------- end threat detection ---------- */
 
 /* ---------- filtering ---------- */
 const parseQuery = q => q.toLowerCase().split(/\s+/).filter(Boolean)
