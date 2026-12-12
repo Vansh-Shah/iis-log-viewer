@@ -6,22 +6,38 @@
 
 <p align="center">
   A single-file, fully client-side viewer for W3C IIS log files —
-  built for fast IP and user-agent triage.
+  built to show what needs attention first.
 </p>
 
 ---
 
 ## What it does
 
-Drop one or more IIS log files (W3C extended format) into the page and explore them without anything leaving your browser. No server, no upload, no dependencies — just open `index.html`.
+Drop one or more IIS log files (W3C extended format) into the page and explore them in your browser. No server, no upload, no dependencies — just open `index.html`. Press **Try sample data** to look around first.
 
 **Features**
 
-- Filter, sort, and full-text search across requests
-- Client IP and user-agent analysis views
-- Timeline histogram with drag-to-select time window
-- IIS substatus and Win32 status code decoding (e.g. `500.19`, `401.3`)
-- Endpoint aggregation tab for spotting hot or failing routes
+- **Overview** of attack patterns, likely password guessing, server error spikes, slow endpoints and blacklisted IPs, each linked to its requests
+- **Threats** tab for the December 2026 IIS flaws, with what each finding means and what to do next
+- Filter, sort and search, with one-click filters for errors, slow requests, logins and suspicious requests
+- Full details of any request, with decoded URL and IIS substatus and Win32 codes (e.g. `500.19`, `401.3`)
+- IP address, user agent, endpoint and login views, plus a timeline you can drag to select a time window
+- Optional city, country and blacklist data for client IPs
+- Reads `.log`, `.txt`, `.gz`, `.zip`, `.tar` and `.tgz` files
+
+## Threat checks
+
+| Finding | Looks for | Severity |
+|---|---|---|
+| NemesIIS attack attempt (CVE-2026-142748) | `aspnet_webadmin` reached through WinSxS or multi-dot paths, or injected VB code in the URL | High |
+| NemesIIS output file read | A request for `o_` plus six characters and `.txt` | High if the same server saw an attempt, otherwise Medium |
+| IIS2Bleed likely (CVE-2026-145705) | A short-name 404 with Win32 status 0 within 30 seconds of a 206 with Win32 status 998, same client | High |
+| IIS2Bleed possible | A short-name 404, then any 206 to the same client | Medium |
+| Short file name scanning | Short-name 404s only | Low |
+
+A finding shows an attempt, not proof that it worked. No findings does not prove a server is safe. The checks need `c-ip`, `cs-uri-stem`, `cs-uri-query`, `sc-status` and `sc-win32-status` in the log, and the Threats tab says so if any are missing.
+
+The patterns are based on published work by [Elastic](https://www.elastic.co/security-labs/threat-command/nemesiis-iis2bleed-detection), [Huntress](https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet) and [Recon InfoSec](https://www.reconinfosec.com/articles/nemesiis-cve-2026-142748-exploited-in-the-wild/).
 
 ## Usage
 
@@ -46,7 +62,18 @@ Expects W3C extended log files as produced by IIS (`#Fields:` directive present)
 
 ## Privacy
 
-All parsing happens in your browser. Log files are never transmitted anywhere, which makes this safe to use with production logs containing client IPs.
+Log files are parsed in your browser and never uploaded. The page contacts other sites only when you press one of these buttons in **Settings**:
+
+- **Look up IPs online** sends the public client IPs in the current view to [GeoJS](https://www.geojs.io/) to get their city and country. Nothing else from the log is sent. Check that your organisation allows this before using it on production logs.
+- **Update blacklists** downloads public lists from GitHub and checks them locally. No IPs are sent.
+
+To get locations without sending any IPs, load the free DB-IP file from the same screen. Locations and lists are saved in your browser.
+
+## Tests
+
+```
+node --test
+```
 
 ## License
 

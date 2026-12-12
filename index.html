@@ -4,8 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>IIS Log Viewer — IP &amp; User-Agent Triage</title>
+<!-- The page may only contact these two sites, and only when you press a lookup button in Settings. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://get.geojs.io https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#14161c">
-<meta name="description" content="Client-side W3C IIS log viewer — filter, sort and search by client IP, user agent, endpoint and time window.">
+<meta name="description" content="Client-side W3C IIS log viewer — spot attacks, failed logins, errors and slow pages without uploading anything.">
 <link rel="icon" type="image/svg+xml" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="%231c1f28"/><rect x="11" y="37" width="11" height="17" rx="3" fill="%235c6274"/><rect x="26.5" y="12" width="11" height="42" rx="3" fill="%23f0a836"/><rect x="42" y="27" width="11" height="27" rx="3" fill="%235c6274"/></svg>'>
 <style>
   :root{
@@ -18,7 +20,7 @@
   }
   *{box-sizing:border-box;margin:0;padding:0}
   @media (prefers-reduced-motion:no-preference){
-    .btn,.chip,.tab,a.link,input,select{transition:background-color .15s ease-out,border-color .15s ease-out,color .15s ease-out,box-shadow .15s ease-out}
+    .btn,.chip,.tab,.link,input,select{transition:background-color .15s ease-out,border-color .15s ease-out,color .15s ease-out,box-shadow .15s ease-out}
   }
   html,body{height:100%}
   body{background:var(--bg);color:var(--text);font-family:var(--sans);font-size:14px;line-height:1.5;touch-action:manipulation}
@@ -80,7 +82,7 @@
   .drill:empty{display:none}
   .drill .tag{display:inline-flex;align-items:center;gap:8px;background:rgba(240,168,54,.12);border:1px solid var(--accent-dim);border-radius:6px;padding:3px 10px;font-family:var(--mono);font-size:12px;color:var(--accent);max-width:520px}
   .drill .tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .drill .tag button{color:var(--accent);font-weight:700;font-size:14px;line-height:1}
+  .drill .tag .x{color:var(--accent);font-weight:700;font-size:14px;line-height:1}
 
   /* tabs */
   .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:0}
@@ -94,6 +96,7 @@
   table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:12.5px}
   thead th{position:sticky;top:0;background:var(--panel-2);color:var(--dim);font-weight:600;text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);white-space:nowrap;cursor:pointer;user-select:none;z-index:2}
   thead th:hover{color:var(--text)}
+  thead th button{font-weight:600}
   thead th .arrow{color:var(--accent);margin-left:4px}
   tbody td{padding:6px 12px;border-bottom:1px solid #232733;vertical-align:top;white-space:nowrap}
   tbody tr:nth-child(even){background:rgba(255,255,255,.015)}
@@ -102,8 +105,8 @@
   td.wrap{white-space:normal;word-break:break-all;max-width:460px}
   td.num,th.num{text-align:right}
   .clip{max-width:380px;overflow:hidden;text-overflow:ellipsis}
-  a.link{color:var(--accent);text-decoration:none;cursor:pointer}
-  a.link:hover{text-decoration:underline}
+  .link{color:var(--accent);text-decoration:none;cursor:pointer;text-align:left;word-break:inherit}
+  .link:hover{text-decoration:underline}
 
   .st{display:inline-block;min-width:34px;text-align:center;border-radius:4px;padding:1px 6px;font-weight:600;font-size:11.5px}
   .st.c2{background:rgba(95,184,120,.15);color:var(--ok)}
@@ -191,6 +194,62 @@
   .seg .chip.on{background:var(--accent);border-color:var(--accent)}
   .hot{color:var(--server);font-weight:600}
 
+  /* quick filters and notices */
+  .quick{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:8px;padding-left:14px;border-left:1px solid var(--line)}
+  .quick .chip{font-family:var(--sans)}
+  .quick .chip.on{background:var(--accent);border-color:var(--accent)}
+  .notice{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:rgba(240,168,54,.08);border:1px solid var(--accent-dim);border-radius:8px;padding:8px 14px;margin-bottom:12px;font-size:13px}
+  .notice[hidden]{display:none}
+  .notice span{flex:1 1 300px}
+  #toast{position:fixed;inset:auto 0 24px;margin:auto;width:fit-content;max-width:min(560px,calc(100vw - 32px));background:var(--panel-2);color:var(--text);border:1px solid var(--accent-dim);border-radius:8px;padding:10px 16px;font-size:13px}
+
+  /* overview */
+  .ov{padding:18px 20px}
+  .ov h2{font-size:15px;font-weight:600;margin-bottom:10px}
+  .ov ul{list-style:none}
+  .item{display:flex;gap:14px;align-items:center;width:100%;text-align:left;padding:12px 10px;border-top:1px solid var(--line)}
+  .item:hover{background:rgba(240,168,54,.05)}
+  .item .body{flex:1;min-width:0;overflow-wrap:anywhere}
+  .item b{font-weight:600;display:block}
+  .item .body span{color:var(--dim);font-size:13px}
+  .item .go{color:var(--accent);font-size:13px;white-space:nowrap}
+  .sev{flex:none;min-width:66px;text-align:center;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:600}
+  .sev.high{background:rgba(224,92,92,.18);color:#f08080}
+  .sev.medium{background:rgba(224,138,60,.15);color:var(--client)}
+  .sev.low{background:rgba(107,114,128,.25);color:var(--text)}
+  .muted{color:var(--dim);font-size:13px;margin-top:14px;max-width:80ch}
+
+  /* threats */
+  .rule{border-top:1px solid var(--line);padding:16px 0 20px}
+  .rule h3{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:14.5px;font-weight:600}
+  .rule h3 small{font-family:var(--mono);font-weight:400;color:var(--dim)}
+  .rule p,.rule ol{max-width:80ch;margin:8px 0;font-size:13.5px}
+  .rule ol{padding-left:20px}
+  .rule .scroll{overflow-x:auto}
+  .rule thead th{cursor:default;position:static}
+  .flag{font-family:var(--sans);font-size:11.5px;margin-right:6px;min-width:0}
+
+  /* request details */
+  tbody tr[data-i]{cursor:pointer}
+  #detail{margin:0 0 0 auto;width:min(560px,100vw);height:100dvh;max-height:none;border-width:0 0 0 1px;border-radius:0;overflow:auto}
+  #detail header{padding:0 0 12px;flex-wrap:nowrap}
+  #detail h3{flex:1;margin:0}
+  #detail .acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+  #detail dl{font-size:13px}
+  #detail .f{display:grid;grid-template-columns:130px 1fr auto;gap:10px;padding:8px 0;border-top:1px solid var(--line);align-items:start}
+  #detail dt{color:var(--dim);overflow-wrap:anywhere}
+  #detail dd{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere;white-space:pre-wrap}
+  #detail dd.note{grid-column:2/4;font-family:var(--sans);color:var(--dim)}
+  #detail .copy{color:var(--accent);font-size:12.5px}
+  dialog select{font-size:13px}
+  dialog summary{cursor:pointer;font-size:13px;color:var(--accent);margin-top:8px}
+  @media (max-width:860px){
+    .quick{margin-left:0;padding-left:0;border-left:none}
+    .item{flex-wrap:wrap;gap:8px}
+    .item .body{flex-basis:100%;order:2}
+    .item .go{order:3}
+    #detail .f{grid-template-columns:100px 1fr auto}
+  }
 </style>
 </head>
 <body>
@@ -204,10 +263,10 @@
     </svg>
     <h1>IIS Log Viewer <span class="amp">/</span> IP &amp; User-Agent Triage</h1>
   </div>
-  <span class="sub">W3C extended format · parses <code style="font-family:var(--mono)">#Fields</code> per file · runs entirely in your browser</span>
+  <span class="sub">Log files are never uploaded</span>
   <span class="spacer"></span>
-  <button class="btn ghost" id="btnClear" hidden>Clear</button>
-  <button class="btn" id="btnLookup" title="City, country and blacklist data for client IPs (looked up locally)">IP data</button>
+  <button class="btn ghost" id="btnClear" hidden>Close files</button>
+  <button class="btn" id="btnLookup" title="IP locations, blacklists and the client IP field">Settings</button>
   <button class="btn" id="btnCsv" hidden>Export filtered CSV</button>
   <button class="btn primary" id="btnAdd">Open log files</button>
   <input type="file" id="fileInput" multiple accept=".log,.txt,.mmdb,.gz,.zip,.tgz,.tar,text/plain,application/gzip,application/zip,application/x-tar">
@@ -215,10 +274,23 @@
 
 <dialog id="ipDlg">
   <form method="dialog">
-    <h3>IP data: city, country and blacklists</h3>
-    <p>Lookups run on this computer and no IPs are sent anywhere. Downloaded data is kept in this browser until you update it.</p>
+    <h3>Settings</h3>
+    <div class="ds" id="ipFieldBox" hidden>
+      <b>Client IP field</b>
+      <div class="steps"><select id="ipSel" aria-label="Client IP field"></select></div>
+      <p>Behind a proxy or CDN, <code>c-ip</code> is the proxy's address. Pick the header your proxy logs instead. Visitors can fake these headers unless the proxy overwrites them.</p>
+    </div>
     <div class="ds">
-      <b>City and country</b> <span style="color:var(--dim)">DB-IP City Lite, free, updated monthly</span>
+      <b>City and country</b>
+      <div class="steps">
+        <button type="button" class="btn primary" id="btnOnline">Look up IPs online</button>
+        <button type="button" class="btn ghost" id="btnForget" hidden>Forget saved locations</button>
+      </div>
+      <p>This sends client IP addresses from the current view to <a href="https://www.geojs.io/" target="_blank" rel="noopener">GeoJS</a>, a free public service. Nothing else from your logs is sent, and private addresses are skipped. Check your organisation allows this before using it on production logs.</p>
+      <p class="stat" id="onlineStat" role="status"></p>
+      <details>
+      <summary>Keep it private: use an offline file instead</summary>
+      <p>With the free DB-IP City Lite file, lookups run on this computer and no IPs are sent anywhere.</p>
       <div class="steps">
         <a class="btn" id="dbipLink" href="https://db-ip.com/db/download/ip-to-city-lite" target="_blank" rel="noopener">1. Download this month's file (~60 MB)</a>
         <button type="button" class="btn" id="btnGeoFile">2. Choose the downloaded file</button>
@@ -227,18 +299,22 @@
       <p class="stat" style="display:flex;gap:8px;align-items:center"><code id="dbipCmd" style="user-select:all;word-break:break-all"></code><button type="button" class="btn" id="btnCopyCmd">Copy</button></p>
       <p>You can also drop the <code>.mmdb.gz</code> file anywhere on this page. If this month's file isn't out yet, use the <a href="https://db-ip.com/db/download/ip-to-city-lite" target="_blank" rel="noopener">DB-IP download page</a>.</p>
       <p class="stat" id="geoStat"></p>
+      <p>IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP</a> (CC BY 4.0).</p>
+      </details>
     </div>
     <div class="ds">
       <b>Blacklists</b> <span style="color:var(--dim)">IPsum + FireHOL level 2, updated daily</span>
       <div class="steps"><button type="button" class="btn primary" id="btnBl">Update blacklists</button></div>
-      <p>IPsum combines 30+ public lists (including blocklist.de, GreenSnow, CINS, DShield and Emerging Threats) and counts how many list each IP.</p>
+      <p>Downloads the lists and checks them on this computer. No IPs are sent. IPsum combines 30+ public lists (including blocklist.de, GreenSnow, CINS, DShield and Emerging Threats) and counts how many list each IP.</p>
       <p class="stat" id="blStat"></p>
     </div>
-    <p style="margin-top:12px">IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP</a> (CC BY 4.0).</p>
     <div class="row"><button class="btn" value="close">Close</button></div>
   </form>
 </dialog>
 <input type="file" id="geoInput" accept=".mmdb,.gz" hidden>
+
+<dialog id="detail" aria-labelledby="detailTitle"></dialog>
+<div id="toast" popover="manual" role="status"></div>
 
 <div id="busy" hidden role="status"><div class="spin" aria-hidden="true"></div><span id="busyText">Parsing…</span></div>
 
@@ -246,29 +322,43 @@
   <h2>Drop IIS log files here</h2>
   <p>W3C extended format (<code>u_ex*.log</code>) — multiple files supported, fields detected per file.</p>
   <p><code>.zip</code>, <code>.gz</code> and <code>.tar</code> archives are unpacked automatically.</p>
-  <p>Nothing leaves your machine; parsing is fully client-side.</p>
+  <p>Files are read in your browser and never uploaded.</p>
   <div class="actions">
     <button class="btn primary" id="btnBrowse">Browse files</button>
+    <button class="btn" id="btnSample">Try sample data</button>
   </div>
 </div>
 
 <main id="main">
   <div class="cards" id="cards"></div>
 
+  <div class="notice" id="notice" hidden>
+    <span id="noticeText"></span>
+    <button class="btn" id="btnUseCip">Use c-ip instead</button>
+    <button class="btn ghost" id="btnNoticeOk">Dismiss</button>
+  </div>
+
   <div class="controls">
     <input type="search" id="search" placeholder="Search… (-term excludes, / to focus)" title="Space-separated terms must all match; prefix a term with - to exclude it" aria-label="Search requests">
-    <div class="chips" id="statusChips" title="Filter by status class">
+    <select id="siteSel" aria-label="Site (first path segment)"><option value="">All sites</option></select>
+    <select id="countrySel" aria-label="Country" hidden></select>
+    <select id="methodSel" aria-label="HTTP method"><option value="">All methods</option></select>
+    <button class="btn" id="tzBtn" aria-pressed="false" title="Toggle timestamp timezone (log files are UTC)">UTC</button>
+  </div>
+  <div class="controls">
+    <div class="chips" id="statusChips" role="group" aria-label="Filter by status class">
       <button class="chip on" data-c="2" aria-pressed="true">2xx</button>
       <button class="chip on" data-c="3" aria-pressed="true">3xx</button>
       <button class="chip on" data-c="4" aria-pressed="true">4xx</button>
       <button class="chip on" data-c="5" aria-pressed="true">5xx</button>
       <button class="chip on" data-c="0" aria-pressed="true">other</button>
     </div>
-    <select id="siteSel" aria-label="Site (first path segment)"><option value="">All sites</option></select>
-    <select id="countrySel" aria-label="Country" title="Needs the location database (IP data)" hidden></select>
-    <select id="methodSel"><option value="">All methods</option></select>
-    <button class="btn" id="tzBtn" aria-pressed="false" title="Toggle timestamp timezone (log files are UTC)">UTC</button>
-    <select id="ipSel" title="Log field used as the client IP" aria-label="Client IP field"></select>
+    <div class="quick" id="quick" role="group" aria-label="Quick filters">
+      <button class="chip" data-q="errors" aria-pressed="false">Errors only</button>
+      <button class="chip" data-q="slow" aria-pressed="false">Slow (3 s+)</button>
+      <button class="chip" data-q="login" aria-pressed="false">Login attempts</button>
+      <button class="chip" data-q="threat" aria-pressed="false">Suspicious</button>
+    </div>
     <span class="filelist" id="fileList"></span>
   </div>
 
@@ -276,14 +366,16 @@
 
   <div id="timeline" title="Drag to select a time window"></div>
 
-  <div class="tabs">
-    <button class="tab on" data-tab="requests">Requests <span class="n" id="nReq"></span></button>
-    <button class="tab" data-tab="ips">IP addresses <span class="n" id="nIp"></span></button>
-    <button class="tab" data-tab="uas">User agents <span class="n" id="nUa"></span></button>
-    <button class="tab" data-tab="eps">Endpoints <span class="n" id="nEp"></span></button>
-    <button class="tab" data-tab="logins" title="Login attempts: POST to a login URL. 302/303 = success, anything else = failed">Logins <span class="n" id="nLog"></span></button>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button class="tab" role="tab" aria-controls="panel" data-tab="overview">Overview</button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="threats">Threats <span class="n" id="nThr"></span></button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="requests">Requests <span class="n" id="nReq"></span></button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="ips">IP addresses <span class="n" id="nIp"></span></button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="uas">User agents <span class="n" id="nUa"></span></button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="eps">Endpoints <span class="n" id="nEp"></span></button>
+    <button class="tab" role="tab" aria-controls="panel" data-tab="logins" title="Login attempts: POST to a login URL. 302/303 = success, anything else = failed">Logins <span class="n" id="nLog"></span></button>
   </div>
-  <div class="panel" id="panel"></div>
+  <div class="panel" id="panel" role="tabpanel" aria-label="Overview" tabindex="0"></div>
   <div class="foot" id="foot"></div>
 </main>
 
@@ -292,9 +384,15 @@
 /* ---------- state ---------- */
 let rows = [];                 // parsed request rows
 let files = [];                // file names loaded
-let tab = 'requests';
+let tab = 'overview';
 let query = '';
-let classes = new Set(['2','3','4','5','0']);
+const ALL_CLASSES = ['2','3','4','5','0'];
+let classes = new Set(ALL_CLASSES);
+const quick = new Set();       // active quick filters: 'slow', 'login', 'threat'
+const SLOW = 3000;             // ms
+let drillRule = null;          // threat rule id
+let isSample = false;          // showing the built-in sample log
+let pageRows = [], actions = []; // rows and click handlers behind what the panel currently shows
 let method = '';
 let ipField = 'c-ip';           // log field used as client IP
 let fieldNames = new Set();    // all #Fields names seen
@@ -344,6 +442,18 @@ function tzLabel(){
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => n.toLocaleString('en-AU');
+const maxOf = it => { let m = 0; for (const v of it) if (v > m) m = v; return m; };
+const plural = (n, one) => fmt(n) + ' ' + one + (n === 1 ? '' : 's');
+let toastTimer;
+function toast(msg){
+  const t = $('#toast');
+  t.hidePopover(); t.textContent = msg; t.showPopover();   // re-open so it sits above any dialog
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidePopover(), 7000);
+}
+async function copyText(text){
+  try { await navigator.clipboard.writeText(text); toast('Copied.'); }
+  catch { toast('The browser blocked copying. Select the text and press Ctrl+C.'); }
+}
 
 /* ---------- parsing ---------- */
 const fieldVal = (r, f) => { const i = r.map[f]; const v = i === undefined ? '' : (r.raw[i] ?? ''); return v === '-' ? '' : v; };
@@ -486,6 +596,7 @@ async function loadFiles(list){
   for (const f of geoFiles) await importGeo(f);
   list = list.filter(f => !geoFiles.includes(f));
   if (!list.length) return;
+  if (isSample) closeFiles();
   const busy = $('#busy');
   $('#busyText').textContent = 'Parsing ' + list.length + (list.length > 1 ? ' files…' : ' file…');
   busy.hidden = false;
@@ -503,7 +614,12 @@ async function loadFiles(list){
     if (!ipFieldPicked){
       const pref = ['cf-connecting-ip','true-client-ip','x-forwarded-for','cs(x-forwarded-for)','x-real-ip'].find(f => fieldNames.has(f));
       if (pref && pref !== ipField){ ipField = pref; rows.forEach(r => r.ip = fieldVal(r, ipField)); }
+      if (pref){
+        $('#noticeText').textContent = 'Showing client IPs from the ' + pref + ' header. Visitors can fake it unless your proxy overwrites it.';
+        $('#notice').hidden = false;
+      }
     }
+    detectThreats(rows);
     if (rows.length || $('#main').classList.contains('active')) activate();
     else if (files.length){
       let note = $('#dzNote');
@@ -662,7 +778,9 @@ function listHit(L, n){
   return (k >= 0 && L.hi[k] >= n) ? 1 : 0;
 }
 
-const ipDataOn = () => !!(geoDb || lists.size);
+const online = new Map();  // ip -> {city, country, at}, from GeoJS
+const locOn = () => !!(geoDb || online.size);
+const ipDataOn = () => locOn() || lists.size > 0;
 function ipInfo(ip){
   if (!isPublicIp(ip)) return {loc:'private / internal', country:'Private / internal', listed:[], score:0, priv:true};
   let loc = '', country = '';
@@ -673,6 +791,8 @@ function ipInfo(ip){
       loc = d ? [d.city?.names?.en, country].filter(Boolean).join(', ') : '';
     } catch { loc = 'lookup error'; }
   }
+  const o = online.get(ip);
+  if (!country && o){ country = o.country; loc = [o.city, o.country].filter(Boolean).join(', '); }
   const listed = [], n = v4num(ip);
   if (n !== null) for (const L of lists.values()){ const h = listHit(L, n); if (h) listed.push({name:L.name, score:h}); }
   return {loc, country: country || 'Unknown', listed, score: listed.reduce((s, x) => s + x.score, 0)};
@@ -682,6 +802,47 @@ const geoCountry = g => g ? g.loc : '';
 const geoRep = g => !g || g.priv || !lists.size ? '' : g.listed.length
   ? 'Listed: ' + g.listed.map(x => x.name === 'IPsum' ? `IPsum (on ${x.score} list${x.score > 1 ? 's' : ''})` : x.name).join(', ')
   : 'not listed';
+
+/* ---------- online locations (only when the button is pressed) ---------- */
+const GEO_BATCH = 100, GEO_MAX = 2000, GEO_DAYS = 30;
+// Public IPs in the current view without a saved location, busiest first. Anything that isn't a real address is never sent.
+function pendingIps(){
+  const m = new Map();
+  for (const r of filtered()){ const ip = normIp(r.ip); if (ip) m.set(ip, (m.get(ip) || 0) + 1); }
+  return [...m].filter(([ip]) => !online.has(ip) && isPublicIp(ip) && (v4num(ip) !== null || v6bytes(ip)))
+    .sort((a, b) => b[1] - a[1]).map(([ip]) => ip);
+}
+async function lookupOnline(){
+  const todo = pendingIps().slice(0, GEO_MAX), btn = $('#btnOnline');
+  let done = 0, err = '';
+  btn.disabled = true;
+  try {
+    for (let i = 0; i < todo.length; i += GEO_BATCH){
+      btn.textContent = `Looking up ${fmt(i)} of ${fmt(todo.length)}…`;
+      const batch = todo.slice(i, i + GEO_BATCH);
+      const res = await fetch('https://get.geojs.io/v1/ip/geo.json?ip=' + batch.map(encodeURIComponent).join(','), {referrerPolicy:'no-referrer', credentials:'omit', signal:AbortSignal.timeout(20000)});
+      if (!res.ok) throw new Error(res.status === 429 ? 'too many requests, try again later' : 'HTTP ' + res.status);
+      const found = new Map([await res.json()].flat().map(x => [String(x.ip).toLowerCase(), x]));
+      for (const ip of batch){
+        const x = found.get(ip.toLowerCase()); if (!x) continue;
+        online.set(ip, {city:String(x.city || ''), country:String(x.country || ''), at:Date.now()}); if (x.country) done++;
+      }
+    }
+  } catch (e){ err = e.message; }
+  await idb.set('online', online);
+  geo.clear();
+  if (rows.length) render();
+  updateIpDataUi();
+  $('#onlineStat').textContent = err ? `Found ${fmt(done)} of ${fmt(todo.length)} locations, then the lookup stopped: ${err}.` : `Found a location for ${fmt(done)} of ${plural(todo.length, 'IP')}.`;
+}
+function updateOnlineUi(){
+  const n = rows.length ? pendingIps().length : 0, btn = $('#btnOnline');
+  btn.disabled = !n;
+  btn.textContent = n ? `Look up ${n > GEO_MAX ? 'the busiest ' + fmt(GEO_MAX) + ' of ' : ''}${plural(n, 'IP')} online` : 'Look up IPs online';
+  $('#btnForget').hidden = !online.size;
+  $('#onlineStat').textContent = !rows.length ? 'Open a log file first.' : geoDb ? 'The offline file is loaded and is used first.'
+    : online.size ? `${plural(online.size, 'location')} saved in this browser for up to ${GEO_DAYS} days.` : n ? '' : 'No public IPs in the current view.';
+}
 
 /* tiny IndexedDB key/value store so downloaded data survives a reload */
 const idb = (() => {
@@ -712,7 +873,7 @@ async function importGeo(file){
   try {
     await loadGeoBlob(file, file.name);
     await idb.set('geo', {blob:file, name:file.name});
-  } catch (e){ alert('Could not load ' + file.name + ': ' + e.message); }
+  } catch (e){ toast('Could not load ' + file.name + ': ' + e.message); }
   finally { $('#busy').hidden = true; updateIpDataUi(); if (rows.length) render(); }
 }
 async function updateBlacklists(){
@@ -728,7 +889,7 @@ async function updateBlacklists(){
   }
   geo.clear(); btn.disabled = false; btn.textContent = 'Update blacklists';
   updateIpDataUi(); if (rows.length) render();
-  if (errs.length) alert('Some blacklists failed to download:\n' + errs.join('\n'));
+  if (errs.length){ $('#blStat').textContent += ' Failed: ' + errs.join('; ') + '.'; toast('Some blacklists failed to download.'); }
 }
 
 const age = ts => { const d = Math.floor((Date.now() - ts) / 86400000); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
@@ -745,12 +906,14 @@ function updateIpDataUi(){
   const ls = LISTS.map(L => { const x = lists.get(L.id); return x ? `${L.name}: ${fmt(x.count)} entries, updated ${age(x.date)}` : `${L.name}: not downloaded`; });
   const stale = !lists.size || [...lists.values()].some(x => Date.now() - x.date > 2 * 86400000);
   $('#blStat').textContent = ls.join(' · ') + (stale ? '. Update recommended.' : '.');
-  $('#btnLookup').textContent = ipDataOn() ? 'IP data' : 'IP data (not set up)';
+  updateOnlineUi();
 }
 
 (async () => { // restore saved data on startup
   const g = await idb.get('geo');
   if (g) try { await loadGeoBlob(g.blob, g.name); } catch {}
+  for (const [ip, o] of (await idb.get('online')) || []) if (Date.now() - o.at < GEO_DAYS * 86400000) online.set(ip, o);
+  geo.clear();
   for (const L of LISTS){ const s = await idb.get('list:' + L.id); if (s) parseList(L, s.text, s.date); }
   updateIpDataUi(); if (rows.length) render();
 })();
@@ -863,7 +1026,8 @@ const parseQuery = q => q.toLowerCase().split(/\s+/).filter(Boolean)
 function baseMatch(r){
   if (!classes.has(r.cls) || (method && r.method !== method) || (site && r.site !== site) ||
       (drillIp && r.ip !== drillIp) || (drillUa && r.ua !== drillUa) || (drillUri && r.uri !== drillUri) ||
-      (country && geoOf(r.ip).country !== country)) return false;
+      (country && geoOf(r.ip).country !== country) || (drillRule && !r.hits?.includes(drillRule)) ||
+      (quick.has('slow') && r.tt < SLOW) || (quick.has('login') && !isLogin(r)) || (quick.has('threat') && !r.hits)) return false;
   if (!qTerms.length) return true;
   let hay = (r.ip + ' ' + r.ua + ' ' + r.uri + ' ' + r.qs + ' ' + r.ref + ' ' + r.user + ' ' + r.status + ' ' + r.method).toLowerCase();
   if (ipDataOn()){ const g = geoOf(r.ip); hay += ' ' + (geoCountry(g) + ' ' + geoRep(g)).toLowerCase(); }
@@ -899,7 +1063,7 @@ function aggregate(list, keyFn, altFn){
     a.tts.sort((x,y)=>x-y);
     const p95 = a.tts.length ? a.tts[Math.min(a.tts.length-1, Math.ceil(a.tts.length*0.95)-1)] : 0;
     return {...a, err:a.c4+a.c5, errPct:a.count?(a.c4+a.c5)/a.count*100:0,
-            avgTt:a.count?Math.round(a.tt/a.count):0, p95, topAlt:top, peak:Math.max(0, ...a.mins.values()),
+            avgTt:a.count?Math.round(a.tt/a.count):0, p95, topAlt:top, peak:maxOf(a.mins.values()),
             span:(a.first!==Infinity&&a.last)?a.last-a.first:0};
   });
 }
@@ -908,7 +1072,7 @@ function aggregate(list, keyFn, altFn){
 function activate(){
   $('#dropzone').style.display = 'none';
   $('#main').classList.add('active');
-  $('#btnCsv').hidden = false; $('#btnClear').hidden = false; $('#btnLookup').hidden = false;
+  $('#btnCsv').hidden = false; $('#btnClear').hidden = false;
   // method dropdown
   const methods = [...new Set(rows.map(r=>r.method).filter(Boolean))].sort();
   $('#methodSel').innerHTML = '<option value="">All methods</option>' +
@@ -917,15 +1081,16 @@ function activate(){
   const sc = new Map(); for (const r of rows) if (r.site) sc.set(r.site, (sc.get(r.site)||0) + 1);
   $('#siteSel').innerHTML = '<option value="">All sites</option>' + [...sc].filter(([s,n]) => n >= 20 || s === site)
     .sort((a,b) => b[1]-a[1]).map(([s,n]) => `<option value="${esc(s)}"${s===site?' selected':''}>/${esc(s)} (${fmt(n)})</option>`).join('');
+  $('#ipFieldBox').hidden = !fieldNames.size;
   // IP field dropdown — any logged field can act as client IP (c-ip, x-forwarded-for, custom headers…)
-  $('#ipSel').innerHTML = [...fieldNames].sort().map(f=>`<option value="${esc(f)}"${f===ipField?' selected':''}>IP field: ${esc(f)}</option>`).join('');
+  $('#ipSel').innerHTML = [...fieldNames].sort().map(f=>`<option value="${esc(f)}"${f===ipField?' selected':''}>${esc(f)}</option>`).join('');
   $('#fileList').textContent = files.join('  ·  ');
   render();
 }
 
 function fillCountries(){
-  const sel = $('#countrySel'); sel.hidden = !geoDb;
-  if (!geoDb){ country = ''; return; }
+  const sel = $('#countrySel'); sel.hidden = !locOn();
+  if (!locOn()){ country = ''; return; }
   const cc = new Map(); for (const r of rows) if (r.ip && (!site || r.site === site)){ const c = geoOf(r.ip).country; cc.set(c, (cc.get(c)||0) + 1); }
   if (country && !cc.has(country)) cc.set(country, 0); // keep the active choice visible
   sel.innerHTML = '<option value="">All countries</option>' + [...cc].sort((a,b) => b[1]-a[1])
@@ -934,27 +1099,42 @@ function fillCountries(){
 
 function render(){
   fillCountries();
-  const list = filtered();
-  renderCards(list);
+  const list = filtered(), uniq = k => new Set(list.map(r => r[k]).filter(Boolean)).size;
+  const nIp = uniq('ip'), nUa = uniq('ua');
+  renderCards(list, nIp, nUa);
   renderDrill();
+  syncControls();
   renderTimeline();
   $('#nReq').textContent = fmt(list.length);
-  const ips = aggregate(list, r=>r.ip), uas = aggregate(list, r=>r.ua),
-        eps = aggregate(list, r=>r.uri, r=>r.ip);
-  $('#nIp').textContent = fmt(ips.length);
-  $('#nUa').textContent = fmt(uas.length);
-  $('#nEp').textContent = fmt(eps.length);
+  $('#nIp').textContent = fmt(nIp);
+  $('#nUa').textContent = fmt(nUa);
+  $('#nEp').textContent = fmt(uniq('uri'));
   $('#nLog').textContent = fmt(list.filter(isLogin).length);
-  if (tab === 'requests') renderRequests(list);
+  $('#nThr').textContent = fmt(list.filter(r => r.hits).length);
+  actions = [];
+  if (tab === 'overview') renderOverview(list);
+  else if (tab === 'threats') renderThreats(list);
+  else if (tab === 'requests') renderRequests(list);
   else if (tab === 'logins') renderLogins(list);
-  else if (tab === 'ips') renderAgg(ips, 'IP address', 'ip', 'Top path');
-  else if (tab === 'uas') renderAgg(uas, 'User agent', 'ua', 'Top path');
-  else renderAgg(eps, 'Endpoint (cs-uri-stem)', 'uri', 'Top client IP');
+  else if (tab === 'ips') renderAgg(aggregate(list, r=>r.ip), 'IP address', 'ip', 'Top path');
+  else if (tab === 'uas') renderAgg(aggregate(list, r=>r.ua), 'User agent', 'ua', 'Top path');
+  else renderAgg(aggregate(list, r=>r.uri, r=>r.ip), 'Endpoint', 'uri', 'Top client IP');
+}
+function setTab(name){ tab = name; page = 0; render(); $('#panel').scrollTop = 0; }
+const errorsOnly = () => classes.size === 2 && classes.has('4') && classes.has('5');
+function syncControls(){
+  document.querySelectorAll('.tab').forEach(x => {
+    const on = x.dataset.tab === tab;
+    x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1;
+    if (on) $('#panel').setAttribute('aria-label', x.firstChild.textContent.trim());
+  });
+  const press = (x, on) => { x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); };
+  document.querySelectorAll('#statusChips .chip').forEach(x => press(x, classes.has(x.dataset.c)));
+  document.querySelectorAll('#quick .chip').forEach(x => press(x, x.dataset.q === 'errors' ? errorsOnly() : quick.has(x.dataset.q)));
+  $('#siteSel').value = site; $('#methodSel').value = method;
 }
 
-function renderCards(list){
-  const uIp = new Set(list.map(r=>r.ip).filter(Boolean)).size;
-  const uUa = new Set(list.map(r=>r.ua).filter(Boolean)).size;
+function renderCards(list, uIp, uUa){
   const err = list.filter(r=>r.cls==='4'||r.cls==='5').length;
   const s5 = list.filter(r=>r.cls==='5').length;
   let lo=Infinity, hi=0;
@@ -969,15 +1149,99 @@ function renderCards(list){
     <div class="card"><div class="k">Time range</div><div class="v" style="font-size:13px;line-height:2">${esc(range)}</div></div>`;
 }
 
+// Every active filter, with how to remove it
+function activeFilters(){
+  const f = [], add = (on, label, val, clear) => { if (on) f.push({label, val, clear}); };
+  add(query, 'search', query, () => { query = ''; qTerms = []; $('#search').value = ''; });
+  add(classes.size < 5, 'status', [...classes].map(c => c === '0' ? 'other' : c + 'xx').join(', ') || 'none', () => classes = new Set(ALL_CLASSES));
+  add(site, 'site', '/' + site, () => site = '');
+  add(country, 'country', country, () => country = '');
+  add(method, 'method', method, () => method = '');
+  add(drillIp, ipField, drillIp, () => drillIp = null);
+  add(drillUa, 'user agent', drillUa, () => drillUa = null);
+  add(drillUri, 'endpoint', drillUri, () => drillUri = null);
+  add(drillRule, 'threat', RULES[drillRule]?.name, () => drillRule = null);
+  add(quick.has('slow'), 'time taken', '3 s or more', () => quick.delete('slow'));
+  add(quick.has('login'), 'only', 'login attempts', () => quick.delete('login'));
+  add(quick.has('threat'), 'only', 'suspicious requests', () => quick.delete('threat'));
+  add(timeLo !== null, 'time', timeLo === null ? '' : `${fShort(timeLo,1)} → ${fShort(timeHi,1)} ${tzLabel()}`, () => timeLo = timeHi = null);
+  return f;
+}
 function renderDrill(){
-  let h = '';
-  if (drillIp) h += `<span class="tag">${esc(ipField)} = <span>${esc(drillIp)}</span><button data-x="ip" aria-label="Remove IP filter">×</button></span>`;
-  if (drillUa) h += `<span class="tag">user-agent = <span>${esc(drillUa)}</span><button data-x="ua" aria-label="Remove UA filter">×</button></span>`;
-  if (drillUri) h += `<span class="tag">uri-stem = <span>${esc(drillUri)}</span><button data-x="uri" aria-label="Remove endpoint filter">×</button></span>`;
-  if (timeLo !== null){
-    h += `<span class="tag">time = <span>${fShort(timeLo,1)} → ${fShort(timeHi,1)} ${tzLabel()}</span><button data-x="time" aria-label="Remove time filter">×</button></span>`;
+  const f = activeFilters();
+  $('#drill').innerHTML = f.map((x, i) => `<span class="tag"><span>${esc(x.label)}: ${esc(x.val)}</span><button class="x" data-x="${i}" aria-label="Remove ${esc(x.label)} filter">×</button></span>`).join('') +
+    (f.length ? '<button class="btn ghost" data-x="all">Clear filters</button>' : '');
+}
+
+/* ---------- overview ---------- */
+const act = fn => actions.push(fn) - 1;   // registers a click handler, returns its data-act index
+const sevTag = s => `<span class="sev ${s}">${s[0].toUpperCase() + s.slice(1)}</span>`;
+function overviewItems(list){
+  const out = [];
+  // threats
+  for (const [id, R] of Object.entries(RULES)){
+    const hit = list.filter(r => r.hits?.includes(id)); if (!hit.length) continue;
+    out.push({sev:R.sev, title:R.name, text:`${plural(hit.length, 'request')} from ${plural(new Set(hit.map(r => r.ip)).size, 'IP')}${R.cve ? ' · ' + R.cve : ''}`, go:'See what to do', act:act(() => setTab('threats'))});
   }
-  $('#drill').innerHTML = h;
+  // password guessing
+  const tries = new Map();
+  for (const r of list) if (r.ip && isLogin(r)){ let a = tries.get(r.ip); if (!a) tries.set(r.ip, a = {ip:r.ip, ok:0, fail:0}); loginOk(r) ? a.ok++ : a.fail++; }
+  const guess = [...tries.values()].filter(a => a.fail >= 10 && a.fail / (a.fail + a.ok) >= .8).sort((x, y) => y.fail - x.fail);
+  for (const a of guess.slice(0, 3)) out.push({sev:a.ok ? 'high' : 'medium', title:'Possible password guessing from ' + a.ip,
+    text:`${plural(a.fail, 'failed login')}${a.ok ? ' and ' + fmt(a.ok) + ' that succeeded' : ', none succeeded'}`, go:'Show logins', act:act(() => { drillIp = a.ip; quick.add('login'); setTab('requests'); })});
+  if (guess.length > 3) out.push({sev:'medium', title:`${plural(guess.length - 3, 'more IP')} with many failed logins`, text:'Sorted by failures in the Logins tab', go:'Open Logins', act:act(() => { loginView = 'ip'; setTab('logins'); })});
+  // server error spike: busiest 5 minutes against the average
+  const W = 300000, b = new Map(); let lo = Infinity, hi = 0, n5 = 0;
+  for (const r of list) if (r.ts){
+    if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts;
+    if (r.cls === '5'){ const k = Math.floor(r.ts / W); b.set(k, (b.get(k) || 0) + 1); n5++; }
+  }
+  const top = [...b].reduce((x, y) => y[1] > x[1] ? y : x, [0, 0]), avg = n5 / ((hi - lo) / W + 1);
+  if (top[1] >= 20 && top[1] >= avg * 4) out.push({sev:'medium', title:'Server errors spiked at ' + fShort(top[0] * W) + ' ' + tzLabel(),
+    text:`${fmt(top[1])} errors (5xx) in 5 minutes, against an average of ${avg < 10 ? avg.toFixed(1) : fmt(Math.round(avg))}`, go:'Show errors', act:act(() => { timeLo = top[0] * W; timeHi = timeLo + W - 1; classes = new Set(['5']); setTab('requests'); })});
+  // slow endpoints
+  if (list.some(r => r.tt >= SLOW)) for (const a of aggregate(list, r => r.uri).filter(a => a.count >= 20 && a.p95 >= SLOW).sort((x, y) => y.p95 - x.p95).slice(0, 3))
+    out.push({sev:'low', title:'Slow endpoint: ' + a.key, text:`The slowest 5% of ${fmt(a.count)} requests took ${(a.p95 / 1000).toFixed(1)} s or more`, go:'Show requests', act:act(() => { drillUri = a.key; sort.requests = {key:'tt', dir:-1}; setTab('requests'); })});
+  // blacklisted clients
+  if (lists.size){
+    const bad = [...new Set(list.map(r => r.ip))].filter(ip => ip && geoOf(ip).listed.length);
+    if (bad.length) out.push({sev:'medium', title:`${plural(bad.length, 'client IP')} on public blacklists`, text:bad.slice(0, 3).join(', ') + (bad.length > 3 ? '…' : ''), go:'Show IPs', act:act(() => { sort.ips = {key:'repN', dir:-1}; setTab('ips'); })});
+  }
+  return out.sort((x, y) => SEV[y.sev] - SEV[x.sev]);
+}
+function renderOverview(list){
+  const items = overviewItems(list);
+  $('#panel').innerHTML = `<div class="ov"><h2>${!list.length ? 'No requests match the current filters' : items.length ? 'What needs attention' : 'Nothing stood out'}</h2>
+    ${items.length ? '<ul>' + items.map(x => `<li><button class="item" data-act="${x.act}">${sevTag(x.sev)}<span class="body"><b>${esc(x.title)}</b><span>${esc(x.text)}</span></span><span class="go">${x.go} ›</span></button></li>`).join('') + '</ul>' : ''}
+    <p class="muted">Checks for NemesIIS and IIS2Bleed attack patterns, repeated failed logins, server error spikes and slow endpoints${lists.size ? ', and blacklisted IPs' : ''}. An empty result does not prove a server is safe.${lists.size ? '' : ' <button class="link" data-settings>Turn on blacklist checks</button>'}</p></div>`;
+  $('#foot').textContent = activeFilters().length ? 'Based on the filtered requests only.' : '';
+}
+
+/* ---------- threats ---------- */
+function renderThreats(list){
+  const gaps = missingFields(rows), t = ts => ts && ts !== Infinity ? fShort(ts, 1) : '—';
+  let h = `<div class="ov"><h2>${list.some(r => r.hits) ? 'Attack patterns found' : 'No known attack patterns found'}</h2>`;
+  if (gaps.length) h += `<p class="notice"><span>Some files don't log ${esc(gaps.join(', '))}, so part of these checks can't run on them. Turn these fields on in IIS logging to get full coverage.</span></p>`;
+  for (const [id, R] of Object.entries(RULES)){
+    const m = new Map();
+    for (const r of list) if (r.hits?.includes(id)){
+      let a = m.get(r.ip); if (!a) m.set(r.ip, a = {ip:r.ip, n:0, st:new Map(), via:new Set(), first:Infinity, last:0});
+      a.n++; a.st.set(r.status, (a.st.get(r.status) || 0) + 1);
+      if (r.cip && r.cip !== r.ip) a.via.add(r.cip);
+      if (r.ts){ if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts; }
+    }
+    if (!m.size) continue;
+    h += `<section class="rule"><h3>${sevTag(R.sev)}${R.name}${R.cve ? ` <small>${R.cve}</small>` : ''}</h3>
+      <p>${esc(R.what)}</p><ol>${R.next.map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+      <div class="scroll"><table><thead><tr><th scope="col">Client IP</th><th scope="col" class="num">Requests</th><th scope="col">Status codes</th><th scope="col">First seen (${tzLabel()})</th><th scope="col">Last seen</th><th scope="col">Details</th></tr></thead><tbody>${
+      [...m.values()].sort((x, y) => y.n - x.n).slice(0, 200).map(a => `<tr><td>${esc(a.ip) || '—'}${a.via.size ? `<br><small>connected from ${esc([...a.via].slice(0, 3).join(', '))}${a.via.size > 3 ? '…' : ''}</small>` : ''}</td>
+        <td class="num">${fmt(a.n)}</td><td>${[...a.st].map(([s, n]) => `<span class="st c${esc(s[0] || '0')}">${esc(s) || '—'}</span> × ${fmt(n)}`).join(' ')}</td>
+        <td>${t(a.first)}</td><td>${t(a.last)}</td><td><button class="link" data-act="${act(() => { drillRule = id; drillIp = a.ip; setTab('requests'); })}">Show requests</button></td></tr>`).join('')}</tbody></table></div>
+      ${m.size > 200 ? `<p>Showing the 200 busiest of ${fmt(m.size)} IPs.</p>` : ''}</section>`;
+  }
+  h += '<p class="muted">These checks look for known patterns of NemesIIS and IIS2Bleed only. A match shows an attempt, not proof that it worked, and no match does not prove a server is safe. If a proxy sits in front of IIS, check its logs too.</p></div>';
+  $('#panel').innerHTML = h;
+  $('#foot').textContent = activeFilters().length ? 'Based on the filtered requests only.' : '';
 }
 
 /* ---------- timeline ---------- */
@@ -1067,7 +1331,7 @@ function attachTimelineDrag(svg){
 function th(label, key, cur, numeric){
   const arrow = cur.key===key ? `<span class="arrow">${cur.dir===1?'▲':'▼'}</span>` : '';
   const aria = cur.key===key ? (cur.dir===1?'ascending':'descending') : 'none';
-  return `<th scope="col" data-k="${key}"${numeric?' class="num"':''} aria-sort="${aria}">${label}${arrow}</th>`;
+  return `<th scope="col" data-k="${key}"${numeric?' class="num"':''} aria-sort="${aria}"><button>${label}${arrow}</button></th>`;
 }
 function sortBy(list, s){
   const k=s.key, d=s.dir;
@@ -1085,27 +1349,24 @@ function renderRequests(list){
   if (page >= pages) page = pages-1;
   const slice = list.slice(page*PAGE, page*PAGE+PAGE);
   let h = `<table><thead><tr>${
-    th('Date','date',s)+th('Time','time',s)+th('Client IP','ip',s)+th('Method','method',s)+
-    th('URI','uri',s)+th('Status','status',s)+th('Sub','sub',s)+th('Win32','win32',s)+
-    th('Time (ms)','tt',s,true)+th('User agent','ua',s)+th('Referer','ref',s)
+    th('Time ('+tzLabel()+')','ts',s)+th('Client IP','ip',s)+th('Method','method',s)+
+    th('URL','uri',s)+th('Status','status',s)+th('Took (ms)','tt',s,true)+th('User agent','ua',s)
   }</tr></thead><tbody>`;
-  for (const r of slice){
-    const sd = decSub(r), wd = r.win32 !== '' ? WIN32[r.win32] : undefined;
-    h += `<tr><td>${r.ts?fDate(r.ts):esc(r.date)}</td><td>${r.ts?fTime(r.ts):esc(r.time)}</td>
-      <td><a class="link" data-ip="${esc(r.ip)}">${esc(r.ip)||'—'}</a></td>
+  pageRows = slice;
+  slice.forEach((r, i) => {
+    const sd = decSub(r), sev = r.hits && r.hits.map(x => RULES[x]).sort((a, b) => SEV[b.sev] - SEV[a.sev])[0];
+    h += `<tr data-i="${i}"><td><button class="link" data-row="${i}" title="Show all details">${r.ts ? fDate(r.ts)+' '+fTime(r.ts) : esc(r.date+' '+r.time)}</button></td>
+      <td><button class="link" data-ip="${esc(r.ip)}" title="Show only this IP">${esc(r.ip)||'—'}</button></td>
       <td>${esc(r.method)}</td>
-      <td class="wrap"><a class="link" data-uri="${esc(r.uri)}">${esc(r.uri)}</a>${r.qs?'<span style="color:var(--faint)">?'+esc(r.qs)+'</span>':''}</td>
-      <td><span class="st c${r.cls}${sd?' dec':''}"${sd?` title="${esc(r.status+'.'+r.sub+' — '+sd)}"`:''}>${esc(r.status)||'—'}</span></td>
-      <td>${sd?`<span class="dec" title="${esc(sd)}">${esc(r.sub)}</span>`:esc(r.sub)}</td>
-      <td>${wd&&r.win32!=='0'?`<span class="dec" title="${esc(wd)}">${esc(r.win32)}</span>`:esc(r.win32)}</td>
+      <td class="wrap">${sev ? `<span class="sev flag ${sev.sev}">${sev.name}</span>` : ''}${esc(r.uri.slice(0, 300))}${r.uri.length > 300 ? '…' : ''}${r.qs?'<span style="color:var(--dim)">?'+esc(r.qs.slice(0, 200))+(r.qs.length > 200 ? '…' : '')+'</span>':''}</td>
+      <td><span class="st c${r.cls}${sd?' dec':''}"${sd?` title="${esc(sd)}"`:''}>${esc(r.status)||'—'}${r.sub && r.sub !== '0' ? '.'+esc(r.sub) : ''}</span></td>
       <td class="num">${fmt(r.tt)}</td>
-      <td class="wrap" style="max-width:340px"><a class="link" data-ua="${esc(r.ua)}">${esc(r.ua)||'—'}</a></td>
-      <td class="wrap" style="max-width:340px">${esc(r.ref)}</td></tr>`;
-  }
+      <td class="clip" title="${esc(r.ua)}">${esc(r.ua)||'—'}</td></tr>`;
+  });
   h += '</tbody></table>';
   if (!total) h = '<div class="empty">No requests match the current filters.</div>';
   $('#panel').innerHTML = h;
-  $('#foot').innerHTML = total ? `Showing ${fmt(page*PAGE+1)}–${fmt(Math.min(total,(page+1)*PAGE))} of ${fmt(total)} · click an IP or user agent to drill in
+  $('#foot').innerHTML = total ? `Showing ${fmt(page*PAGE+1)}–${fmt(Math.min(total,(page+1)*PAGE))} of ${fmt(total)} · click a row for full details
     <span class="spacer"></span>
     <span class="pager">
       <button class="btn" id="pgPrev" ${page===0?'disabled':''}>‹ Prev</button>
@@ -1115,6 +1376,29 @@ function renderRequests(list){
   const pv=$('#pgPrev'), nx=$('#pgNext');
   if (pv) pv.onclick = ()=>{ page--; renderRequests(filtered()); };
   if (nx) nx.onclick = ()=>{ page++; renderRequests(filtered()); };
+}
+
+// Side panel with every logged field of one request
+function showDetail(r){
+  const f = (label, val, note) => `<div class="f"><dt>${esc(label)}</dt><dd>${esc(val)}</dd><button class="copy" data-copy="${esc(val)}" aria-label="Copy ${esc(label)}">Copy</button>${note ? `<dd class="note">${esc(note)}</dd>` : ''}</div>`;
+  const url = r.uri + (r.qs ? '?' + r.qs : ''), plain = decodeUrl(url), g = ipDataOn() && r.ip ? geoOf(r.ip) : null, dlg = $('#detail');
+  const known = ['date','time','cs-method','cs-uri-stem','cs-uri-query','sc-status','sc-substatus','sc-win32-status','time-taken'];
+  dlg.innerHTML = `<header><h3 id="detailTitle">${esc(r.method)} request</h3><button class="btn" data-close>Close</button></header>
+    ${(r.hits || []).map(id => `<p class="notice"><span><b>${RULES[id].name}.</b> ${esc(RULES[id].what)}</span></p>`).join('')}
+    <div class="acts"><button class="btn" data-only="ip">Only this IP</button><button class="btn" data-only="uri">Only this endpoint</button>${r.ua ? '<button class="btn" data-only="ua">Only this user agent</button>' : ''}</div>
+    <dl>${f('Time', r.ts ? fDate(r.ts)+' '+fTime(r.ts)+' '+tzLabel() : r.date+' '+r.time)}${f('URL', url)}${plain !== url ? f('URL decoded', plain) : ''}
+    ${f('Status', r.status + (r.sub ? '.' + r.sub : ''), decSub(r))}${r.win32 ? f('Win32 status', r.win32, WIN32[r.win32]) : ''}${f('Time taken', fmt(r.tt) + ' ms')}
+    ${g && g.loc ? f('Location', g.loc) : ''}${g && geoRep(g) ? f('Blacklist', geoRep(g)) : ''}
+    ${Object.keys(r.map).filter(k => !known.includes(k) && fieldVal(r, k)).map(k => f(k, fieldVal(r, k))).join('')}${f('Log file', r.file)}</dl>`;
+  dlg.onclick = e => {
+    const c = e.target.closest('[data-copy]'), o = e.target.closest('[data-only]');
+    if (c) copyText(c.dataset.copy);
+    if (o){ if (o.dataset.only === 'ip') drillIp = r.ip; else if (o.dataset.only === 'uri') drillUri = r.uri; else drillUa = r.ua; }
+    const outside = e.target === dlg && e.clientX < dlg.getBoundingClientRect().left;
+    if (o || outside || e.target.closest('[data-close]')) dlg.close();
+    if (o) setTab('requests');
+  };
+  dlg.showModal(); dlg.scrollTop = 0;
 }
 
 function mixBar(a){
@@ -1129,7 +1413,7 @@ function renderAgg(list, label, kind, altLabel){
   if (showGeo) for (const a of list){ const g = geoOf(a.key); a.country = geoCountry(g); a.rep = geoRep(g); a.repN = g.score; }
   sortBy(list, s);
   const slice = list.slice(0, 1000);
-  let h = `<table><thead><tr>${
+  let h = (kind === 'ip' && !locOn() ? '<div class="ltools"><button class="btn" data-settings>Add city and country</button></div>' : '') + `<table><thead><tr>${
     th(label,'key',s)+(showGeo ? th('City, country','country',s)+th('Blacklist','repN',s) : '')+th('Requests','count',s,true)+th('Peak/min','peak',s,true)+'<th>Status mix</th>'+
     th('Errors','err',s,true)+th('Err %','errPct',s,true)+
     th('Avg ms','avgTt',s,true)+th('p95 ms','p95',s,true)+
@@ -1138,8 +1422,8 @@ function renderAgg(list, label, kind, altLabel){
   }</tr></thead><tbody>`;
   for (const a of slice){
     const t = ts => (ts && ts!==Infinity) ? fShort(ts) : '—';
-    h += `<tr><td class="wrap" style="max-width:${kind==='ip'?'180':'420'}px">
-        <a class="link" data-${kind}="${esc(a.key)}">${esc(a.key)}</a></td>
+    h += `<tr><td${kind==='ip' ? (a.key.length > 45 ? ' class="wrap"' : '') : ' class="wrap" style="max-width:420px"'}>
+        <button class="link" data-${kind}="${esc(a.key)}">${esc(a.key)}</button></td>
       ${showGeo ? `<td class="clip" title="${esc(a.country)}">${esc(a.country)||'—'}</td><td class="clip${/^Listed/.test(a.rep)?' hot':''}" title="${esc(a.rep)}">${esc(a.rep)||'—'}</td>` : ''}
       <td class="num">${fmt(a.count)}</td><td class="num">${fmt(a.peak)}</td><td>${mixBar(a)}</td>
       <td class="num">${fmt(a.err)}</td>
@@ -1174,7 +1458,7 @@ function renderLogins(all){
   }
   const showGeo = !byTime && ipDataOn();
   const aggs = [...m.values()].map(a => {
-    const o = {...a, failPct: a.fail / a.attempts * 100, uips: a.ips.size, peak: Math.max(0, ...a.mins.values())};
+    const o = {...a, failPct: a.fail / a.attempts * 100, uips: a.ips.size, peak: maxOf(a.mins.values())};
     if (showGeo){ const g = geoOf(a.key); o.country = geoCountry(g); o.rep = geoRep(g); o.repN = g.score; }
     return o;
   });
@@ -1193,7 +1477,7 @@ function renderLogins(all){
   } else if (byTime){
     h += `<table><thead><tr>${th('Time ('+tzLabel()+')','key',s)+th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+
       th('Succeeded','ok',s,true)+th('Fail %','failPct',s,true)+'<th>Success / fail</th>'+th('Unique IPs','uips',s,true)}</tr></thead><tbody>`;
-    for (const a of aggs.slice(0, 2000)) h += `<tr><td><a class="link" data-t="${a.key}" title="Show the IPs in this window">${t(a.key)}</a></td>
+    for (const a of aggs.slice(0, 2000)) h += `<tr><td><button class="link" data-t="${a.key}" title="Show the IPs in this window">${t(a.key)}</button></td>
       <td class="num">${fmt(a.attempts)}</td><td class="num">${fmt(a.fail)}</td><td class="num">${fmt(a.ok)}</td>
       <td class="num${hot(a)?' hot':''}">${a.failPct.toFixed(1)}%</td><td>${mixBar({c5:a.fail, c2:a.ok, c3:0, c4:0, c0:0})}</td>
       <td class="num">${fmt(a.uips)}</td></tr>`;
@@ -1202,7 +1486,7 @@ function renderLogins(all){
     h += `<table><thead><tr>${th('Client IP','key',s)+(showGeo ? th('City, country','country',s)+th('Blacklist','repN',s) : '')+
       th('Attempts','attempts',s,true)+th('Failed','fail',s,true)+th('Succeeded','ok',s,true)+th('Fail %','failPct',s,true)+
       th('Peak/min','peak',s,true)+th('First seen','first',s)+th('Last seen','last',s)}</tr></thead><tbody>`;
-    for (const a of aggs.slice(0, 2000)) h += `<tr><td><a class="link" data-ip="${esc(a.key)}">${esc(a.key)}</a></td>
+    for (const a of aggs.slice(0, 2000)) h += `<tr><td><button class="link" data-ip="${esc(a.key)}">${esc(a.key)}</button></td>
       ${showGeo ? `<td class="clip" title="${esc(a.country)}">${esc(a.country)||'—'}</td><td class="clip${/^Listed/.test(a.rep)?' hot':''}" title="${esc(a.rep)}">${esc(a.rep)||'—'}</td>` : ''}
       <td class="num">${fmt(a.attempts)}</td><td class="num">${fmt(a.fail)}</td><td class="num">${fmt(a.ok)}</td>
       <td class="num${hot(a)?' hot':''}">${a.failPct.toFixed(1)}%</td><td class="num">${fmt(a.peak)}</td>
@@ -1220,8 +1504,11 @@ function exportCsv(){
   const list = filtered();
   const cols = ['date','time','ip','method','uri','qs','status','sub','win32','tt','ua','ref','user','file'];
   if (ipDataOn()) cols.splice(3, 0, 'location', 'blacklist');
+  cols.push('threats');
+  // A leading = + - @ would run as a formula in Excel, and these values come from strangers
+  const safe = v => /^[=+\-@\t]/.test(v) ? "'" + v : v;
   const csv = [cols.join(',')].concat(list.map(r =>
-    cols.map(c => { const v = String(c==='location' ? geoCountry(geoOf(r.ip)) : c==='blacklist' ? geoRep(geoOf(r.ip)) : (r[c] ?? '')); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }).join(',')
+    cols.map(c => { const v = safe(String(c==='threats' ? (r.hits || []).map(x => RULES[x].name).join('; ') : c==='location' ? geoCountry(geoOf(r.ip)) : c==='blacklist' ? geoRep(geoOf(r.ip)) : (r[c] ?? ''))); return /[",\r\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }).join(',')
   )).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
@@ -1229,26 +1516,61 @@ function exportCsv(){
   a.click(); URL.revokeObjectURL(a.href);
 }
 
+/* ---------- sample data ---------- */
+// Made-up traffic using reserved documentation IPs. The attack lines only resemble the real thing.
+function sampleLog(){
+  let seed = 7;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = a => a[Math.floor(rnd() * a.length)];
+  const visitor = () => '192.0.2.' + (1 + Math.floor(rnd() * 90));
+  const t0 = Date.UTC(2026, 11, 9, 8), out = [];
+  const UA = ['Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+Chrome/142.0','Mozilla/5.0+(Macintosh;+Intel+Mac+OS+X+10_15_7)+Safari/605.1','Mozilla/5.0+(iPhone;+CPU+iPhone+OS+18_0)+Mobile/15E148'];
+  const add = (min, ip, method, uri, st, o = {}) => out.push([t0 + Math.round(min * 60000), ip, method, uri, o.ua || pick(UA), st, o.w || 0, o.tt || Math.round(20 + rnd() * 180)]);
+  const pages = ['/shop/','/shop/products.aspx','/shop/cart.aspx','/shop/css/site.css','/portal/home.aspx','/portal/js/app.js','/portal/accounts.aspx'];
+  for (let i = 0; i < 2400; i++) add(rnd() * 360, visitor(), 'GET', pick(pages), rnd() < .03 ? 404 : rnd() < .15 ? 304 : 200);
+  for (let i = 0; i < 60; i++) add(rnd() * 360, visitor(), 'GET', '/portal/reports/monthly.aspx', 200, {tt:2500 + Math.round(rnd() * 6000)});
+  for (let i = 0; i < 40; i++) add(rnd() * 360, visitor(), 'POST', '/portal/login.aspx', rnd() < .85 ? 302 : 200);
+  for (let i = 0; i < 85; i++) add(210.5 + rnd() * 4, visitor(), 'GET', '/portal/accounts.aspx', 500, {tt:900});
+  for (let i = 0; i < 140; i++) add(95 + i / 12, '198.51.100.23', 'POST', '/portal/login.aspx', 200, {ua:'python-requests/2.32'});
+  add(107, '198.51.100.23', 'POST', '/portal/login.aspx', 302, {ua:'python-requests/2.32'});
+  for (let i = 0; i < 6; i++) add(271 + i / 60, '203.0.113.77', 'GET', '/.../.../Windows/WinSxS/sample' + i + '_aspnet_webadmin_sample/default.aspx', i < 5 ? 404 : 200, {ua:'-'});
+  add(271.3, '203.0.113.78', 'GET', '/sample/o_ab12cd.txt', 200, {ua:'-'});
+  for (let i = 0; i < 4; i++) add(300 + i / 60, '203.0.113.140', 'GET', '/WEB~' + (i + 1) + '.CON', 404, {w:i ? 2 : 0, ua:'curl/8.9'});
+  add(300.1, '203.0.113.140', 'GET', '/portal/js/app.js', 206, {w:998, ua:'curl/8.9'});
+  for (let i = 0; i < 12; i++) add(150 + i / 30, '203.0.113.201', 'GET', '/' + pick(['ADMIN','BACKUP','CONFIG']) + '~1.ASP', 404, {w:2, ua:'scanner'});
+  out.sort((a, b) => a[0] - b[0]);
+  return '#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken\n' +
+    out.map(([ts, ip, m, uri, ua, st, w, tt]) => { const d = new Date(ts).toISOString(); return [d.slice(0, 10), d.slice(11, 19), '10.0.0.5', m, uri, '-', 443, ip, ua, st, 0, w, tt].join(' '); }).join('\n');
+}
+
 /* ---------- events ---------- */
+$('#btnSample').onclick = async () => { closeFiles(); await loadFiles([new File([sampleLog()], 'sample data')]); isSample = true; };
 $('#btnAdd').onclick = ()=> $('#fileInput').click();
 $('#btnBrowse').onclick = ()=> $('#fileInput').click();
 $('#fileInput').onchange = e => { loadFiles([...e.target.files]); e.target.value=''; };
 $('#btnCsv').onclick = exportCsv;
-$('#btnLookup').onclick = () => { updateIpDataUi(); $('#ipDlg').showModal(); };
+$('#btnLookup').onclick = () => openSettings();
 $('#btnBl').onclick = updateBlacklists;
-$('#btnCopyCmd').onclick = async e => {
-  try { await navigator.clipboard.writeText($('#dbipCmd').textContent); e.target.textContent = 'Copied'; }
-  catch { getSelection().selectAllChildren($('#dbipCmd')); e.target.textContent = 'Press Ctrl+C'; }
-  setTimeout(() => e.target.textContent = 'Copy', 2000);
-};
+$('#btnCopyCmd').onclick = () => copyText($('#dbipCmd').textContent);
 $('#btnGeoFile').onclick = () => $('#geoInput').click();
 $('#geoInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importGeo(f); };
-$('#btnClear').onclick = ()=>{
-  rows=[]; files=[]; fieldNames=new Set(); drillIp=drillUa=drillUri=null; timeLo=timeHi=null; query=''; qTerms=[]; method=''; site=''; country=''; page=0;
-  ipField='c-ip'; ipFieldPicked=false;
-  $('#search').value=''; $('#main').classList.remove('active');
-  $('#dropzone').style.display='block'; $('#btnCsv').hidden=true; $('#btnClear').hidden=true; 
-};
+function closeFiles(){
+  activeFilters().forEach(f => f.clear());
+  rows=[]; files=[]; fieldNames=new Set(); page=0; tab='overview'; isSample=false;
+  ipField='c-ip'; ipFieldPicked=false; $('#notice').hidden = true; $('#ipFieldBox').hidden = true;
+  $('#main').classList.remove('active'); $('#dzNote')?.remove();
+  $('#dropzone').style.display='block'; $('#btnCsv').hidden=true; $('#btnClear').hidden=true;
+}
+$('#btnClear').onclick = closeFiles;
+const openSettings = () => { updateIpDataUi(); $('#ipDlg').showModal(); };
+function setIpField(f){
+  ipField = f; ipFieldPicked = true; drillIp = null; page = 0; $('#notice').hidden = true; $('#ipSel').value = f;
+  rows.forEach(r => r.ip = fieldVal(r, f));
+  detectThreats(rows); render(); updateOnlineUi();
+}
+$('#btnUseCip').onclick = () => setIpField('c-ip');
+$('#btnNoticeOk').onclick = () => { $('#notice').hidden = true; ipFieldPicked = true; };
+$('#btnOnline').onclick = lookupOnline;
+$('#btnForget').onclick = async () => { online.clear(); await idb.set('online', online); geo.clear(); if (rows.length) render(); updateIpDataUi(); };
 
 const dz = $('#dropzone');
 ['dragover','dragenter'].forEach(ev => document.addEventListener(ev, e=>{ e.preventDefault(); dz.classList.add('drag'); }));
@@ -1267,19 +1589,21 @@ $('#search').addEventListener('input', e => {
   debounce = setTimeout(()=>{ query = e.target.value.trim(); qTerms = parseQuery(query); page=0; render(); }, 150);
 });
 document.addEventListener('keydown', e => {
-  if (e.key === '/' && rows.length && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)){ e.preventDefault(); $('#search').focus(); }
+  if (e.key === '/' && rows.length && !$('dialog[open]') && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)){ e.preventDefault(); $('#search').focus(); }
 });
 $('#siteSel').onchange = e => { site = e.target.value; page=0; render(); };
 $('#statusChips').addEventListener('click', e => {
   const b = e.target.closest('.chip'); if (!b) return;
   const c = b.dataset.c;
-  if (classes.has(c) && classes.size===1){ classes = new Set(['2','3','4','5','0']); } // re-expand
+  if (classes.has(c) && classes.size===1){ classes = new Set(ALL_CLASSES); } // re-expand
   else if (classes.has(c)) classes.delete(c); else classes.add(c);
-  document.querySelectorAll('.chip').forEach(x => {
-    const on = classes.has(x.dataset.c);
-    x.classList.toggle('on', on);
-    x.setAttribute('aria-pressed', on);
-  });
+  page=0; render();
+});
+$('#quick').addEventListener('click', e => {
+  const q = e.target.closest('.chip')?.dataset.q; if (!q) return;
+  if (q === 'errors') classes = new Set(errorsOnly() ? ALL_CLASSES : ['4','5']);
+  else if (!quick.delete(q)) quick.add(q);
+  if (tab === 'overview') tab = 'requests';
   page=0; render();
 });
 $('#countrySel').onchange = e => { country = e.target.value; page=0; render(); };
@@ -1294,49 +1618,53 @@ $('#tzBtn').onclick = () => {
     : 'Showing UTC (as logged) — click for local time';
   if (rows.length) render();
 };
-$('#ipSel').onchange = e => {
-  ipField = e.target.value; ipFieldPicked = true;
-  rows.forEach(r => r.ip = fieldVal(r, ipField));
-  drillIp = null; page=0; render();
-};
+$('#ipSel').onchange = e => setIpField(e.target.value);
 document.querySelector('.tabs').addEventListener('click', e => {
-  const b = e.target.closest('.tab'); if (!b) return;
-  tab = b.dataset.tab; page=0;
-  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x===b));
-  render();
+  const b = e.target.closest('.tab'); if (b) setTab(b.dataset.tab);
+});
+document.querySelector('.tabs').addEventListener('keydown', e => {
+  const t = [...document.querySelectorAll('.tab')], i = t.findIndex(x => x.dataset.tab === tab);
+  const to = {ArrowRight:i + 1, ArrowLeft:i - 1 + t.length, Home:0, End:t.length - 1}[e.key];
+  if (to === undefined) return;
+  e.preventDefault(); const b = t[to % t.length]; setTab(b.dataset.tab); b.focus();
 });
 $('#panel').addEventListener('click', e => {
   const lv = e.target.closest('[data-lv]');
   if (lv){ loginView = lv.dataset.lv; render(); return; }
-  const a = e.target.closest('a.link'); if (!a) return;
+  const go = e.target.closest('[data-act]');
+  if (go){ actions[+go.dataset.act](); return; }
+  if (e.target.closest('[data-settings]')){ openSettings(); return; }
+  const a = e.target.closest('.link');
+  if (!a || a.dataset.row !== undefined){ // anywhere else on a request row opens its details, unless text is being selected
+    const tr = e.target.closest('tr[data-i]');
+    if (tr && (a || !String(getSelection()))) showDetail(pageRows[+tr.dataset.i]);
+    return;
+  }
   if (a.dataset.t !== undefined){ // login time bucket: narrow the time window, switch to per-IP view
     timeLo = +a.dataset.t; timeHi = timeLo + loginBucket * 60000 - 1; loginView = 'ip'; page=0; render(); return;
   }
-  if (a.dataset.ip !== undefined){ drillIp = a.dataset.ip; tab='requests'; }
-  if (a.dataset.ua !== undefined){ drillUa = a.dataset.ua; tab='requests'; }
-  if (a.dataset.uri !== undefined){ drillUri = a.dataset.uri; tab='requests'; }
-  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on', x.dataset.tab==='requests'));
-  page=0; render();
+  if (a.dataset.ip !== undefined) drillIp = a.dataset.ip;
+  if (a.dataset.ua !== undefined) drillUa = a.dataset.ua;
+  if (a.dataset.uri !== undefined) drillUri = a.dataset.uri;
+  setTab('requests');
 });
 $('#panel').addEventListener('change', e => {
   if (e.target.id === 'loginBucket'){ loginBucket = +e.target.value; render(); }
   if (e.target.id === 'loginRe'){
     try { loginRe = new RegExp(e.target.value || '(?!)', 'i'); loginSrc = e.target.value; render(); }
-    catch (err){ alert('Invalid regex: ' + err.message); e.target.value = loginSrc; }
+    catch (err){ toast('Invalid regex: ' + err.message); e.target.value = loginSrc; }
   }
 });
 $('#panel').addEventListener('click', e => {
   const h = e.target.closest('th[data-k]'); if (!h) return;
   const s = tab === 'logins' ? sort[loginView === 'time' ? 'logt' : 'logi'] : (sort[tab] || sort.requests);
   if (s.key === h.dataset.k) s.dir *= -1; else { s.key = h.dataset.k; s.dir = tab==='requests'?1:-1; }
-  render();
+  render(); document.querySelector(`th[data-k="${h.dataset.k}"] button`)?.focus();
 });
 $('#drill').addEventListener('click', e => {
-  const b = e.target.closest('button[data-x]'); if (!b) return;
-  if (b.dataset.x==='ip') drillIp=null;
-  else if (b.dataset.x==='ua') drillUa=null;
-  else if (b.dataset.x==='uri') drillUri=null;
-  else { timeLo=null; timeHi=null; }
+  const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+  const f = activeFilters();
+  if (x === 'all') f.forEach(y => y.clear()); else f[+x]?.clear();
   page=0; render();
 });
 
