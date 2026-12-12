@@ -14,7 +14,8 @@ const ctx = vm.createContext({});
 vm.runInContext('let ipField = "c-ip"; let fieldNames = new Set();\n' +
   section('/* ---------- parsing ---------- */', '/* ---------- archive intake') +
   section('/* ---------- threat detection ---------- */', '/* ---------- end threat detection ---------- */') +
-  '\nglobalThis.run = (text, f) => { ipField = f || "c-ip"; const r = parseText(text, "t"); detectThreats(r); return r; }; globalThis.gaps = missingFields;', ctx);
+  section('/* ---------- browser and OS ---------- */', '/* ---------- end browser and OS ---------- */') +
+  '\nglobalThis.run = (text, f) => { ipField = f || "c-ip"; const r = parseText(text, "t"); detectThreats(r); return r; }; globalThis.gaps = missingFields; globalThis.ua = parseUa;', ctx);
 
 const FIELDS = '#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken X-Forwarded-For';
 const line = ({t = '10:00:00', sip = '10.0.0.5', m = 'GET', uri = '/', q = '-', ip = '203.0.113.9', st = 200, w = 0, xff = '-'}) =>
@@ -83,4 +84,33 @@ test('hostile long URLs and large logs stay fast', () => {
   const many = Array.from({length: 40000}, (_, i) => i % 2 ? {uri: '/WEB~1.CON', st: 404} : {uri: '/a.js', st: 206, w: 998});
   const t = Date.now(); hits(long); hits(many);
   assert.ok(Date.now() - t < 5000, 'took ' + (Date.now() - t) + ' ms');
+});
+
+test('browser and OS from the user agent', () => {
+  const W = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+  const ios = (v, rest) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${v} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) ${rest}`;
+  for (const [ua, browser, os] of [
+    [W, 'Chrome 142', 'Windows 10/11'],
+    [W + ' Edg/141.0.0.0', 'Edge 141', 'Windows 10/11'],
+    [W + ' OPR/120.0.0.0', 'Opera 120', 'Windows 10/11'],
+    ['Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:115.0) Gecko/20100101 Firefox/115.0', 'Firefox 115', 'Windows 7'],
+    ['Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1; Trident/7.0)', 'Internet Explorer 11', 'Windows 7'],
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15', 'Safari 18.5', 'macOS'],
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1 Safari/605.1.15', 'Safari 13.1', 'macOS 10.13'],
+    [ios('17_4_1', 'Version/17.4.1 Mobile/15E148 Safari/604.1'), 'Safari 17.4', 'iOS 17.4'],
+    [ios('18_6', 'Version/26.1 Mobile/15E148 Safari/604.1'), 'Safari 26.1', 'iOS 26.1'],
+    [ios('17_0', 'CriOS/142.0.0.0 Mobile/15E148 Safari/604.1'), 'Chrome 142', 'iOS 17'],
+    ['Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36', 'Chrome 142', 'Android'],
+    ['Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36', 'Samsung Internet 28', 'Android 14'],
+    ['Mozilla/5.0 (Linux; Android 12; CUBOT X50) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36', 'Chrome 130', 'Android 12'],
+    ['Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36', 'Chrome 142', 'ChromeOS'],
+    ['Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'Googlebot 2.1', ''],
+    ['python-requests/2.32.3', 'python-requests 2.32', ''], ['curl/8.9.1', 'curl 8.9', ''], ['', '', ''], ['something odd', '', ''],
+  ]) assert.deepEqual({...ctx.ua(ua)}, {browser, os}, ua);
+});
+
+test('hostile user agents stay fast', () => {
+  const t = Date.now();
+  for (const x of ['a', 'bo', 'iPhone ', 'Version/1 ', 'Edg/1', '-.'])for (let i = 0; i < 200; i++) ctx.ua(x.repeat(5000));
+  assert.ok(Date.now() - t < 2000, 'took ' + (Date.now() - t) + ' ms');
 });

@@ -21,6 +21,7 @@ Drop one or more IIS log files (W3C extended format) into the page and explore t
 - **Threats** tab for the December 2026 IIS flaws, with what each finding means and what to do next
 - Filter, sort and search, with one-click filters for errors, slow requests, logins and suspicious requests
 - Full details of any request, with decoded URL and IIS substatus and Win32 codes (e.g. `500.19`, `401.3`)
+- Browser version and operating system for each request, with views grouped by either. These come from the user agent, which clients can fake; Windows 10 and 11 look the same, and recent macOS and Android versions are often hidden
 - IP address, user agent, endpoint and login views, plus a timeline you can drag to select a time window
 - Optional city, country and blacklist data for client IPs
 - Reads `.log`, `.txt`, `.gz`, `.zip`, `.tar` and `.tgz` files
