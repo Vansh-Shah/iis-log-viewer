@@ -22,7 +22,9 @@ Drop one or more IIS log files (W3C extended format) into the page and explore t
 - Filter, sort and search, with one-click filters for errors, slow requests, logins and suspicious requests
 - Full details of any request, with decoded URL and IIS substatus and Win32 codes (e.g. `500.19`, `401.3`)
 - Browser version and operating system for each request, with views grouped by either. These come from the user agent, which clients can fake; Windows 10 and 11 look the same, and recent macOS and Android versions are often hidden
-- IP address, user agent, endpoint and login views, plus a timeline you can drag to select a time window
+- IP address, user agent, endpoint and login views, plus a timeline with attack markers
+- Pick a time range by date and time, or by dragging across the timeline
+- Set the time zone the log was recorded in (IIS uses UTC by default) and the one you want to see times in. CSV exports keep the original log times
 - Optional city, country and blacklist data for client IPs
 - Reads `.log`, `.txt`, `.gz`, `.zip`, `.tar` and `.tgz` files
 
@@ -78,4 +80,4 @@ node --test
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The embedded [Inter](https://github.com/rsms/inter) font is under the [SIL Open Font License](Inter-LICENSE.txt).

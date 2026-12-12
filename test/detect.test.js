@@ -11,11 +11,11 @@ const section = (from, to) => {
   return html.slice(i, j);
 };
 const ctx = vm.createContext({});
-vm.runInContext('let ipField = "c-ip"; let fieldNames = new Set();\n' +
+vm.runInContext('const pad = n => String(n).padStart(2, "0");\n' + section('/* ---------- time zones ---------- */', '/* ---------- end time zones ---------- */') + 'let ipField = "c-ip"; let fieldNames = new Set();\n' +
   section('/* ---------- parsing ---------- */', '/* ---------- archive intake') +
   section('/* ---------- threat detection ---------- */', '/* ---------- end threat detection ---------- */') +
   section('/* ---------- browser and OS ---------- */', '/* ---------- end browser and OS ---------- */') +
-  '\nglobalThis.run = (text, f) => { ipField = f || "c-ip"; const r = parseText(text, "t"); detectThreats(r); return r; }; globalThis.gaps = missingFields; globalThis.ua = parseUa;', ctx);
+  '\nglobalThis.run = (text, f) => { ipField = f || "c-ip"; const r = parseText(text, "t"); detectThreats(r); return r; }; globalThis.gaps = missingFields; globalThis.ua = parseUa; globalThis.zone = {offsetAt, wallToTs, offsetLabel};', ctx);
 
 const FIELDS = '#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken X-Forwarded-For';
 const line = ({t = '10:00:00', sip = '10.0.0.5', m = 'GET', uri = '/', q = '-', ip = '203.0.113.9', st = 200, w = 0, xff = '-'}) =>
@@ -113,4 +113,18 @@ test('hostile user agents stay fast', () => {
   const t = Date.now();
   for (const x of ['a', 'bo', 'iPhone ', 'Version/1 ', 'Edg/1', '-.'])for (let i = 0; i < 200; i++) ctx.ua(x.repeat(5000));
   assert.ok(Date.now() - t < 2000, 'took ' + (Date.now() - t) + ' ms');
+});
+
+test('time zones, including daylight saving changes', () => {
+  const {offsetAt, wallToTs, offsetLabel} = ctx.zone, U = Date.UTC, S = 'Australia/Sydney';
+  assert.equal(offsetAt('UTC', 0), 0);
+  assert.equal(offsetLabel(S, U(2026, 11, 9)), 'UTC+11');
+  assert.equal(offsetLabel(S, U(2026, 6, 9)), 'UTC+10');
+  assert.equal(offsetLabel('Asia/Kolkata', U(2026, 0, 1)), 'UTC+5:30');
+  assert.equal(offsetLabel('America/New_York', U(2026, 0, 1)), 'UTC-5');
+  // Sydney clocks go from 01:59:59 to 03:00 on 4 October 2026, which is 16:00 UTC the day before
+  assert.equal(wallToTs(S, U(2026, 9, 4, 1, 59, 59)), U(2026, 9, 3, 15, 59, 59));
+  assert.equal(wallToTs(S, U(2026, 9, 4, 3, 0, 0)), U(2026, 9, 3, 16, 0, 0));
+  for (const z of [S, 'America/New_York', 'Asia/Kathmandu'])
+    for (let t = U(2026, 0, 1); t < U(2027, 0, 1); t += 86400000 * 3 + 12345000) assert.equal(wallToTs(z, t + offsetAt(z, t)), t, z);
 });
