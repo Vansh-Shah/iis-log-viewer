@@ -801,7 +801,7 @@ function countRow(b, r, line, c, at, head){
   }
   // Requests the threat rules need. An ordinary partial download only matters if its client also probed for short names,
   // which another worker may have seen, so only note where each client's are.
-  const kind = isNemesis(r) ? 'attack' : isOutputRead(r) ? 'read' : r.status === '206' ? (r.win32 === '998' ? 'leak' : 'partial') : isShortName(r) && 'short';
+  const kind = isNemesis(r) ? 'attack' : bypassRule(r) ? 'bypass' : isOutputRead(r) ? 'read' : r.status === '206' ? (r.win32 === '998' ? 'leak' : 'partial') : isShortName(r) && 'short';
   if (!kind) return;
   const client = r.sip + ' ' + r.ip;
   if (kind === 'partial'){
@@ -1414,6 +1414,9 @@ function updateIpDataUi(){
 // They show that something was tried; a log alone cannot prove it worked.
 const PATCH_NEM = 'Install the .NET Framework update for CVE-2026-142748, then restart the server.';
 const PATCH_BLEED = 'Install the 8 December 2026 Windows update for CVE-2026-145705 and restart. Until then, turning off HTTP/2 and HTTP/3 stops the leak.';
+const HUNT_BYPASS = ['Install the 10 December 2026 Windows update for CVE-2026-105519 and reboot. The .NET Framework update does not fix this one.',
+  'A 200 status deserves the closest look. Check what the page or handler named in the URL can do, and what else this client requested.',
+  'If it was unpatched at the time, keep the logs, check for web shells, then change machine keys and passwords stored in web.config.'];
 const HUNT_NEM = [PATCH_NEM,
   'On the server, look for w3wp.exe starting cmd, PowerShell or vbc.exe around these times.',
   'If it was unpatched at the time, keep the logs, check for web shells, then change machine keys and connection string passwords.'];
@@ -1425,6 +1428,10 @@ const RULES = {
   bleed: {sev:'high', name:'IIS2Bleed likely', cve:'CVE-2026-145705',
     what:'A probe for a hidden short file name and a partial download that ended with a memory access error (Win32 998), from the same client within 30 seconds. This pair matches an attack that leaks server memory, including secrets in web.config.',
     next:[PATCH_BLEED, 'Change the machine keys and any passwords stored in web.config.', 'Check for later activity from the same client.']},
+  bypass: {sev:'high', name:'IIS access bypass attempt', cve:'CVE-2026-105519',
+    what:'Requests shaped like the example Microsoft published for this flaw, which can open pages protected by ASP.NET Forms login without signing in.', next:HUNT_BYPASS},
+  bypassMaybe: {sev:'medium', name:'Possible IIS access bypass attempt', cve:'CVE-2026-105519',
+    what:'Requests with part of the CVE-2026-105519 shape: the query string climbs out of the folder, as in /..?\\..\\. Ordinary sites rarely send this, but general scanners might.', next:HUNT_BYPASS},
   read: {sev:'medium', name:'Possible NemesIIS output file read', cve:'CVE-2026-142748',
     what:'A request for a file named like NemesIIS command output (o_ plus six characters). No attack attempt was seen on the same server, so this may be an ordinary file.',
     next:['Check whether your site really has a file with this name.', PATCH_NEM]},
@@ -1464,6 +1471,17 @@ function isNemesis(r){
   if (VB_WRAPPER.test(stem)) return true;
   return /[\/\\]\.{2,}[ \t\v]*[\/\\]/.test(url) && (inOrder(url, BREAKOUT) || VB_WRAPPER.test(url));
 }
+// CVE-2026-105519, from Microsoft's example request and Azure WAF rule: a cookieless token such as /(X(A)), then a path
+// ending in /.. right before the query. No source says if IIS logs the token or tidies the path, so part of the shape counts as "possible".
+// A token alone is normal on sites with cookieless sessions.
+function bypassRule(r){
+  if (!r.qs || r.qs === '-') return '';
+  const stem = decodeUrl(r.uri), up = /[\/\\]\.\.$/.test(stem), token = /[\/\\]\([a-z]\(/i.test(stem);
+  if (up && token) return 'bypass';
+  if (!/^[\/\\%]/.test(r.qs)) return '';
+  const q = decodeUrl(r.qs);
+  return /^[\/\\]\.\.[\/\\]/.test(q) && (up || token || /webresource\.axd/i.test(q)) ? 'bypassMaybe' : '';
+}
 const isOutputRead = r => /\/o_[a-z0-9]{6}\.txt$/i.test(r.uri);
 const isShortName = r => r.status === '404' && /[^\/]~\d{1,2}(?=[.*\/]|$)/.test(decodeUrl(r.uri));
 
@@ -1481,6 +1499,7 @@ function detectThreats(all){
   for (const r of all){
     r.hits = undefined;
     if (isNemesis(r)){ tag(r, 'nemesis'); attacked.add(r.sip); }
+    const by = bypassRule(r); if (by) tag(r, by);
     if (r.status === '206') partials.push(r);
     else if (isShortName(r)) shorts.push(r);
   }
@@ -1772,7 +1791,7 @@ function renderOverview(list){
     ${items.length ? '<ul class="card">' + items.map(x => `<li><button class="item" data-act="${x.act}">${sevTag(x.sev)}<span class="body"><b>${esc(x.title)}</b><span>${esc(x.text)}</span></span><span class="go">${x.go}</span></button></li>`).join('') + '</ul>' : ''}
     ${bad.length ? `<h2>Suspicious requests</h2><div class="card"><table><thead><tr>${['Time ('+tzLabel()+')','Client IP','Method','URL','Status','Took (ms)','Browser','OS'].map(x => `<th scope="col"${x === 'Took (ms)' ? ' class="num"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${requestRows(bad.slice(0, 5))}</tbody></table></div>
       ${bad.length > 5 ? `<p><button class="link" style="text-decoration-color:currentColor" data-act="${act(() => { quick.add('threat'); setTab('requests'); })}">Show all ${fmt(bad.length)} suspicious requests</button></p>` : ''}` : ''}
-    <p class="muted">Checks for NemesIIS and IIS2Bleed attack patterns, repeated failed logins, server error spikes and slow endpoints${lists.size ? ', and blacklisted IPs' : ''}. An empty result does not prove a server is safe.${lists.size ? '' : ' <button class="link" data-settings>Turn on blacklist checks</button>'}</p></div>`;
+    <p class="muted">Checks for NemesIIS, IIS2Bleed and CVE-2026-105519 attack patterns, repeated failed logins, server error spikes and slow endpoints${lists.size ? ', and blacklisted IPs' : ''}. An empty result does not prove a server is safe.${lists.size ? '' : ' <button class="link" data-settings>Turn on blacklist checks</button>'}</p></div>`;
   $('#foot').textContent = activeFilters().length && !whole() ? 'Based on the filtered requests only.' : '';
 }
 
@@ -1798,7 +1817,7 @@ function renderThreats(list){
         <td>${t(a.first)}</td><td>${t(a.last)}</td><td><button class="link" data-act="${act(() => { drillRule = id; drillIp = a.ip; setTab('requests'); })}">Show requests</button></td></tr>`).join('')}</tbody></table></div>
       ${m.size > 200 ? `<p>Showing the 200 busiest of ${fmt(m.size)} IPs.</p>` : ''}</section>`;
   }
-  h += '<p class="muted">These checks look for known patterns of NemesIIS and IIS2Bleed only. A match shows an attempt, not proof that it worked, and no match does not prove a server is safe. If a proxy sits in front of IIS, check its logs too.</p></div>';
+  h += '<p class="muted">These checks look for known patterns of NemesIIS, IIS2Bleed and CVE-2026-105519 only. A match shows an attempt, not proof that it worked, and no match does not prove a server is safe. If a proxy sits in front of IIS, check its logs too.</p></div>';
   $('#panel').innerHTML = h;
   $('#foot').textContent = activeFilters().length && !whole() ? 'Based on the filtered requests only.' : '';
 }
@@ -2107,7 +2126,7 @@ function sampleLog(){
     'Mozilla/5.0+(Macintosh;+Intel+Mac+OS+X+10_15_7)+AppleWebKit/605.1.15+(KHTML,+like+Gecko)+Version/18.5+Safari/605.1.15',
     'Mozilla/5.0+(iPhone;+CPU+iPhone+OS+18_5+like+Mac+OS+X)+AppleWebKit/605.1.15+(KHTML,+like+Gecko)+Version/18.5+Mobile/15E148+Safari/604.1',
     'Mozilla/5.0+(Windows+NT+6.1;+Win64;+x64;+rv:115.0)+Gecko/20100101+Firefox/115.0'];
-  const add = (min, ip, method, uri, st, o = {}) => out.push([t0 + Math.round(min * 60000), ip, method, uri, o.ua || pick(UA), st, o.w || 0, o.tt || Math.round(20 + rnd() * 180)]);
+  const add = (min, ip, method, uri, st, o = {}) => out.push([t0 + Math.round(min * 60000), ip, method, uri, o.ua || pick(UA), st, o.w || 0, o.tt || Math.round(20 + rnd() * 180), o.q || '-']);
   const pages = ['/shop/','/shop/products.aspx','/shop/cart.aspx','/shop/css/site.css','/portal/home.aspx','/portal/js/app.js','/portal/accounts.aspx'];
   for (let i = 0; i < 2400; i++) add(rnd() * 360, visitor(), 'GET', pick(pages), rnd() < .03 ? 404 : rnd() < .15 ? 304 : 200);
   for (let i = 0; i < 60; i++) add(rnd() * 360, visitor(), 'GET', '/portal/reports/monthly.aspx', 200, {tt:2500 + Math.round(rnd() * 6000)});
@@ -2117,12 +2136,13 @@ function sampleLog(){
   add(107, '198.51.100.23', 'POST', '/portal/login.aspx', 302, {ua:'python-requests/2.32'});
   for (let i = 0; i < 6; i++) add(271 + i / 60, '203.0.113.77', 'GET', '/.../.../Windows/WinSxS/sample' + i + '_aspnet_webadmin_sample/default.aspx', i < 5 ? 404 : 200, {ua:'-'});
   add(271.3, '203.0.113.78', 'GET', '/sample/o_ab12cd.txt', 200, {ua:'-'});
+  add(285, '203.0.113.90', 'GET', '/portal/(X(A))/sample/report.ashx/..', 200, {q:'\\..\\sample', ua:'-'});
   for (let i = 0; i < 4; i++) add(300 + i / 60, '203.0.113.140', 'GET', '/WEB~' + (i + 1) + '.CON', 404, {w:i ? 2 : 0, ua:'curl/8.9'});
   add(300.1, '203.0.113.140', 'GET', '/portal/js/app.js', 206, {w:998, ua:'curl/8.9'});
   for (let i = 0; i < 12; i++) add(150 + i / 30, '203.0.113.201', 'GET', '/' + pick(['ADMIN','BACKUP','CONFIG']) + '~1.ASP', 404, {w:2, ua:'scanner'});
   out.sort((a, b) => a[0] - b[0]);
   return '#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken\n' +
-    out.map(([ts, ip, m, uri, ua, st, w, tt]) => { const d = new Date(ts).toISOString(); return [d.slice(0, 10), d.slice(11, 19), '10.0.0.5', m, uri, '-', 443, ip, ua, st, 0, w, tt].join(' '); }).join('\n');
+    out.map(([ts, ip, m, uri, ua, st, w, tt, q]) => { const d = new Date(ts).toISOString(); return [d.slice(0, 10), d.slice(11, 19), '10.0.0.5', m, uri, q, 443, ip, ua, st, 0, w, tt].join(' '); }).join('\n');
 }
 
 /* ---------- events ---------- */

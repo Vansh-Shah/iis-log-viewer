@@ -51,6 +51,8 @@ Browser and operating system come from the user agent, which clients can fake. W
 |---|---|---|
 | NemesIIS attack attempt (CVE-2026-142748) | `aspnet_webadmin` reached through WinSxS or multi-dot paths, or injected VB code in the URL | High |
 | NemesIIS output file read | A request for `o_` plus six characters and `.txt` | High if the same server saw an attempt, otherwise Medium |
+| IIS access bypass attempt (CVE-2026-105519) | A cookieless token such as `/(X(A))`, then a path ending in `/..` right before the query string | High |
+| Possible IIS access bypass attempt | Only part of that shape, with a query string that starts by climbing out of the folder (`\..\`) | Medium |
 | IIS2Bleed likely (CVE-2026-145705) | A short-name 404 with Win32 status 0 within 30 seconds of a 206 with Win32 status 998, same client | High |
 | IIS2Bleed possible | A short-name 404, then any 206 to the same client | Medium |
 | Short file name scanning | Short-name 404s only | Low |
@@ -59,7 +61,9 @@ Browser and operating system come from the user agent, which clients can fake. W
 
 The checks need `c-ip`, `cs-uri-stem`, `cs-uri-query`, `sc-status` and `sc-win32-status` in the log. The Threats view tells you if any are missing.
 
-The patterns are based on published work by [Elastic](https://www.elastic.co/security-labs/threat-command/nemesiis-iis2bleed-detection), [Huntress](https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet) and [Recon InfoSec](https://www.reconinfosec.com/articles/nemesiis-cve-2026-142748-exploited-in-the-wild/). They have been tested on made-up log lines, not on logs from a real attack.
+The patterns are based on published work by [Elastic](https://www.elastic.co/security-labs/threat-command/nemesiis-iis2bleed-detection), [Huntress](https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet) and [Recon InfoSec](https://www.reconinfosec.com/articles/nemesiis-cve-2026-142748-exploited-in-the-wild/). The CVE-2026-105519 patterns follow the [example request](https://www.microsoft.com/en-us/security/blog/2026/12/11/critical-asp-net-iis-vulnerabilities-exploitation-mitigation-microsoft-defender-guidance/) and [Azure WAF rule](https://techcommunity.microsoft.com/blog/azurenetworksecurityblog/addressing-cve-2026-105519-upgrade-guidance-and-azure-waf-mitigations/4581166) Microsoft published. It is not confirmed how IIS records these requests in its own log, so this check may miss some. If a proxy or firewall sits in front of IIS, check its logs too.
+
+All the checks have been tested on made-up log lines, not on logs from a real attack.
 
 ## Large logs
 

@@ -46,6 +46,23 @@ test('harmless lookalikes are not flagged', () => {
   ]), ['', '', '', '', '', '', '']);
 });
 
+test('CVE-2026-105519: access bypass, whole and partial shape', () => {
+  assert.deepEqual(hits([
+    {uri: '/app/(X(A))/secret/h.ashx/x/..', q: '\\..\\x\\WebResource.axd?id=7'},
+    {uri: '/app/%28x%28A%29%29/secret/h.ashx/%2e%2e', q: 'a=1'},
+    {uri: '/app/secret/h.ashx/..', q: '\\..\\x'},            // token not logged
+    {uri: '/app/secret/h.ashx', q: '%5c..%5cx%5cWebResource.axd?id=7'},   // path tidied too
+  ]), ['bypass', 'bypass', 'bypassMaybe', 'bypassMaybe']);
+  assert.deepEqual(hits([
+    {uri: '/app/(S(abc123))/home.aspx', q: 'id=7'},         // ordinary cookieless session
+    {uri: '/WebResource.axd', q: 'd=abc&t=1'},
+    {uri: '/app/(X(1))/WebResource.axd', q: 'd=abc'},
+    {uri: '/files/..', q: 'a=1'},
+    {uri: '/view', q: 'path=/../x'},
+    {uri: '/app/(X(A))/h.ashx/..'},                          // no query, so not this flaw
+  ]), ['', '', '', '', '', '']);
+});
+
 test('output file read is medium alone, high when the same server also saw an attempt', () => {
   assert.deepEqual(hits([{uri: '/x/o_ab12cd.txt'}]), ['read']);
   assert.deepEqual(hits([
