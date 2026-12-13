@@ -3,11 +3,21 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IIS Log Viewer — IP &amp; User-Agent Triage</title>
+<title>IIS Log Viewer</title>
 <!-- The page may only contact these two sites, and only when you press a lookup button in Settings. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; worker-src blob:; connect-src https://get.geojs.io https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#08090a">
-<meta name="description" content="Client-side W3C IIS log viewer — spot attacks, failed logins, errors and slow pages without uploading anything.">
+<meta name="description" content="See attacks, failed logins, errors and slow pages in your IIS logs. Free, nothing to install, and your log files stay on your computer.">
+<!-- Link previews. Without og:title, LinkedIn used the first heading in the page, "Settings". -->
+<meta property="og:type" content="website">
+<meta property="og:title" content="IIS Log Viewer">
+<meta property="og:description" content="See attacks, failed logins, errors and slow pages in your IIS logs. Free, nothing to install, and your log files stay on your computer.">
+<meta property="og:url" content="https://vansh-shah.github.io/iis-log-viewer/">
+<meta property="og:image" content="https://vansh-shah.github.io/iis-log-viewer/screenshot.png">
+<meta property="og:image:width" content="1360">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="IIS Log Viewer showing sample data">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="%230f1011"/><rect x="11" y="37" width="11" height="17" rx="3" fill="%235c6274"/><rect x="26.5" y="12" width="11" height="42" rx="3" fill="%23ffffff"/><rect x="42" y="27" width="11" height="27" rx="3" fill="%235c6274"/></svg>'>
 <style>
   /* Inter (latin, variable weight), SIL Open Font License 1.1. Copyright 2016 The Inter Project Authors. See Inter-LICENSE.txt */
