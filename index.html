@@ -92,7 +92,30 @@
   .times{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin-bottom:12px}
   .times label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--dim)}
   .times select{width:200px;max-width:100%}
-  .times input{width:228px;max-width:100%}
+  .times .field{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--dim)}
+  #btnRange{min-width:240px;font-size:14px;color:var(--bright);background:var(--panel)}
+  #btnRange:hover{background:var(--panel-2)}
+  #cal{position:absolute;margin:0;width:min(388px,calc(100vw - 16px));padding:14px;border:1px solid var(--line-2);border-radius:12px;background:var(--panel);color:var(--text)}
+  .calhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .calhead h2{font-size:15px}
+  .calhead .btn{font-size:18px}
+  .calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center;font-size:13px}
+  .calgrid span{color:var(--dim);padding:2px 0 4px}
+  .calgrid button{position:relative;min-height:46px;border-radius:6px;line-height:1.3;color:var(--bright);background:rgba(255,255,255,var(--heat))}
+  .calgrid button:hover:enabled{box-shadow:inset 0 0 0 1px var(--dim)}
+  .calgrid button:disabled{color:#62666d;cursor:default}
+  .calgrid small{display:block;font-size:11px;color:var(--dim)}
+  .calgrid i{position:absolute;top:2px;right:4px;font-style:normal;font-size:9px}
+  .calgrid .high{color:var(--server)} .calgrid .medium{color:var(--client)} .calgrid .low{color:var(--other)}
+  .calgrid button.in{background:var(--line-2)}
+  .calgrid button.in small{color:var(--text)}
+  .calgrid button.end{background:#e6e8ec;color:#08090a}
+  .calgrid button.end small{color:#3c4047}
+  .calgrid button.end i{color:#a31d1d}
+  #calHint{margin:10px 0}
+  .caltimes{display:flex;gap:8px;align-items:end}
+  .caltimes label{flex:1;display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--dim)}
+  .caltimes input{width:100%}
   #timeline{position:relative;user-select:none}
   #timeline svg{display:block;width:100%;cursor:crosshair;touch-action:none}
   #timeline .axis{display:flex;justify-content:space-between;gap:12px;padding-top:4px;font-size:13px;color:var(--dim)}
@@ -204,7 +227,7 @@
     #content{padding:14px 16px 32px}
     .btn,.chip,input,select,.drill .tag,.drill .tag .x{min-height:44px}
     input,select{font-size:16px}
-    .times label{flex:1 1 130px}.times label:has(input),.times .btn{flex:1 1 100%;justify-content:center}.times .spacer{display:none}.times select,.times input{width:100%}
+    .times label{flex:1 1 130px}.times .field,.times .btn{flex:1 1 100%;justify-content:center}.times .spacer{display:none}.times select{width:100%}
     #timeline .hint{display:none}
     thead th{position:static}
     .item{flex-wrap:wrap;padding:12px 16px}
@@ -257,6 +280,12 @@
 <input type="file" id="geoInput" accept=".mmdb,.gz" hidden>
 
 <dialog id="detail" aria-labelledby="detailTitle"></dialog>
+<div id="cal" popover role="dialog" aria-label="Pick a time range">
+  <div class="calhead"><button class="btn ghost" id="calPrev" aria-label="Previous month">‹</button><h2 id="calMonth" aria-live="polite"></h2><button class="btn ghost" id="calNext" aria-label="Next month">›</button></div>
+  <div class="calgrid" id="calGrid" role="group" aria-labelledby="calMonth"></div>
+  <p class="muted" id="calHint"></p>
+  <div class="caltimes"><label>From <input id="calFrom" value="00:00:00" maxlength="8" inputmode="numeric" autocomplete="off"></label><label>To <input id="calTo" value="23:59:59" maxlength="8" inputmode="numeric" autocomplete="off"></label><button class="btn primary" id="calApply">Show range</button></div>
+</div>
 <div id="toast" popover="manual" role="status"></div>
 <div id="busy" hidden><div class="spin" aria-hidden="true"></div><div><p id="busyText" role="status">Parsing…</p><p id="busyMore"></p><progress id="busyBar" max="1" aria-label="Progress"></progress></div><button class="btn" id="btnCancel">Cancel</button></div>
 <input type="file" id="fileInput" hidden multiple accept=".log,.txt,.mmdb,.gz,.zip,.tgz,.tar,text/plain,application/gzip,application/zip,application/x-tar">
@@ -324,9 +353,8 @@
     <div class="summary" id="cards"></div>
     <section id="timeCard" aria-label="Time">
       <div class="times">
-        <label>From <input type="datetime-local" step="1" id="tFrom"></label>
-        <label>To <input type="datetime-local" step="1" id="tTo"></label>
-        <button class="btn" id="btnWhole">Whole log</button>
+        <div class="field"><span id="rangeLbl">Time range</span><button class="btn" id="btnRange" popovertarget="cal" aria-labelledby="rangeLbl btnRange">All times</button></div>
+        <button class="btn ghost" id="btnWhole" hidden>Clear time range</button>
         <span class="spacer"></span>
         <label title="IIS writes W3C logs in UTC unless the server was set up differently">Log was recorded in <select id="zLog"></select></label>
         <label>Show times in <select id="zView"></select></label>
@@ -1569,10 +1597,8 @@ function renderTimeline(){
   const inAll = whole(), list = inAll ? [...big.mins.values()] : filteredNoTime().filter(r => r.ts);
   let lo = inAll ? big.lo : Infinity, hi = inAll ? big.hi : 0;
   if (!inAll) for (const r of list){ if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts; }
-  // time pickers follow the window, but never overwrite the one being typed in
-  const stamp = ts => fDate(ts) + 'T' + fTime(ts), put = (s, v) => { if (document.activeElement !== $(s)) $(s).value = v; };
-  put('#tFrom', timeLo !== null ? stamp(timeLo) : hi ? stamp(lo) : ''); put('#tTo', timeHi !== null ? stamp(timeHi) : hi ? stamp(hi) : '');
-  $('#btnWhole').disabled = timeLo === null;
+  $('#btnRange').textContent = timeLo === null ? 'All times' : fDay(timeLo) + ' ' + fTime(timeLo) + ' to ' + (fDate(timeLo) === fDate(timeHi) ? '' : fDay(timeHi) + ' ') + fTime(timeHi);
+  $('#btnWhole').hidden = timeLo === null;
   if ((list.length < 2 && !inAll) || hi <= lo){ el.innerHTML = ''; tlMeta = null; return; }
   const W = Math.max(280, el.clientWidth || 1000), H = W < 560 ? 70 : 100, N = Math.min(160, Math.max(40, Math.floor(W / 11)));
   const bw = W / N, span = hi - lo;
@@ -1977,14 +2003,83 @@ $('#zLog').onchange = e => { // the same clock readings now mean different momen
   timeLo = timeHi = null; page = 0;
   setLogTimes(); detectThreats(rows); render();
 };
-function pickTimes(){
-  const read = s => { const t = Date.parse($(s).value + 'Z'); return isNaN(t) ? null : wallToTs(viewZone, t); };
-  const a = read('#tFrom'), b = read('#tTo');
-  if (a === null || b === null) return;
-  if (a > b){ toast('"From" must be before "To".'); return; }
-  timeLo = a; timeHi = b + 999; page = 0; render();
+
+/* ---------- calendar ---------- */
+// Days are counted on the display time zone's clock, as whole days since 1970
+const DAY = 86400000, dayOf = ts => Math.floor((ts + offsetAt(viewZone, ts)) / DAY);
+const dayName = (d, o) => new Date(d * DAY).toLocaleDateString('en-AU', {timeZone:'UTC', ...o});
+const fDay = ts => dayName(dayOf(ts), {day:'numeric', month:'short', year:'numeric'});
+const compact = new Intl.NumberFormat('en-AU', {notation:'compact', maximumFractionDigits:1});
+let cal = null;                // {days: Map(day -> {n, bad, sev}), lo, hi, max, first: first day of the month shown, a, b: chosen days}
+const monthStart = (d, add = 0) => { const x = new Date(d * DAY); return Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + add, 1) / DAY; };
+function openCal(){
+  const days = new Map(), at = ts => { const d = dayOf(ts); let x = days.get(d); if (!x) days.set(d, x = {n:0, bad:0, sev:''}); return x; };
+  const list = whole() ? [] : filteredNoTime();
+  if (whole()) for (const m of big.mins.values()) at(m.ts).n += m.ok + m.c4 + m.c5;
+  else for (const r of list) if (r.ts) at(r.ts).n++;
+  for (const r of whole() ? rows : list) if (r.hits && r.ts){ const x = at(r.ts), s = topRule(r).sev; x.bad++; if (!x.sev || SEV[s] > SEV[x.sev]) x.sev = s; }
+  let lo = Infinity, hi = -Infinity; for (const d of days.keys()){ if (d < lo) lo = d; if (d > hi) hi = d; }
+  if (!days.size) lo = hi = dayOf(Date.now());
+  cal = {days, lo, hi, max:maxOf([...days.values()].map(x => x.n)) || 1, first:monthStart(timeLo === null ? hi : dayOf(timeLo)),
+    a:timeLo === null ? null : dayOf(timeLo), b:timeLo === null ? null : dayOf(timeHi)};
+  if (lo === hi && cal.a === null && days.size) cal.a = cal.b = lo; // only one day: just the times are left to choose
+  $('#calFrom').value = timeLo === null ? '00:00:00' : fTime(timeLo); $('#calTo').value = timeLo === null ? '23:59:59' : fTime(timeHi);
+  drawCal();
 }
-$('#tFrom').onchange = $('#tTo').onchange = pickTimes;
+function drawCal(focus){
+  const {days, first, lo, hi, a, b, max} = cal, next = monthStart(first, 1), lead = (new Date(first * DAY).getUTCDay() + 6) % 7; // weeks start on Monday
+  $('#calMonth').textContent = dayName(first, {month:'long', year:'numeric'});
+  $('#calPrev').disabled = first <= lo; $('#calNext').disabled = next > hi;
+  let h = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(x => `<span aria-hidden="true">${x}</span>`).join('');
+  for (let d = first; d < next; d++){
+    const x = days.get(d), end = d === a || d === b, inside = a !== null && d >= a && d <= (b ?? a);
+    h += `<button data-d="${d}" style="--heat:${x ? (.04 + .14 * x.n / max).toFixed(3) : 0}${d === first ? ';grid-column:' + (lead + 1) : ''}" class="${end ? 'end' : inside ? 'in' : ''}" aria-pressed="${inside}"${d < lo || d > hi ? ' disabled' : ''}
+      aria-label="${dayName(d, {weekday:'long', day:'numeric', month:'long', year:'numeric'})}, ${x ? plural(x.n, 'request') + (x.bad ? ', ' + fmt(x.bad) + ' suspicious' : '') : 'no requests'}">${d - first + 1}<small>${x ? compact.format(x.n) : '&nbsp;'}</small>${x?.sev ? `<i class="${x.sev}">▲</i>` : ''}</button>`;
+  }
+  $('#calGrid').innerHTML = h;
+  const short = d => dayName(d, {day:'numeric', month:'short'});
+  $('#calHint').textContent = a === null ? 'Click a day, then another to make a range. ▲ marks days with suspicious requests.'
+    : a === b || b === null ? short(a) + ' selected.' + (lo === hi ? '' : b === null ? ' Click another day to make a range.' : '') : short(a) + ' to ' + short(b) + ' selected.';
+  $('#calApply').disabled = a === null;
+  if (focus !== undefined) document.querySelector(`#calGrid [data-d="${focus}"]`)?.focus();
+}
+$('#cal').addEventListener('beforetoggle', e => { if (e.newState === 'open') openCal(); });
+$('#cal').addEventListener('toggle', e => {
+  if (e.newState !== 'open') return;
+  const c = $('#cal'), r = $('#btnRange').getBoundingClientRect();
+  c.style.left = Math.max(8, Math.min(r.left, document.documentElement.clientWidth - c.offsetWidth - 8)) + scrollX + 'px';
+  c.style.top = r.bottom + 6 + scrollY + 'px';
+  (c.querySelector('.end') || c.querySelector('#calGrid button:enabled'))?.focus({preventScroll:true});
+});
+$('#calPrev').onclick = () => { cal.first = monthStart(cal.first, -1); drawCal(); };
+$('#calNext').onclick = () => { cal.first = monthStart(cal.first, 1); drawCal(); };
+$('#calGrid').addEventListener('click', e => {
+  const d = +e.target.closest('[data-d]')?.dataset.d; if (!d) return;
+  if (cal.a === null || cal.b !== null){ cal.a = d; cal.b = null; }        // start a new choice
+  else [cal.a, cal.b] = [Math.min(cal.a, d), Math.max(cal.a, d)];
+  drawCal(d);
+});
+$('#calGrid').addEventListener('keydown', e => {
+  const d = +e.target.dataset.d, step = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-7, ArrowDown:7}[e.key];
+  if (!d || !(step || e.key === 'PageUp' || e.key === 'PageDown')) return;
+  e.preventDefault();
+  const to = Math.max(cal.lo, Math.min(cal.hi, step ? d + step : monthStart(d, e.key === 'PageUp' ? -1 : 1)));
+  cal.first = monthStart(to); drawCal(to);
+});
+// "9:30", "09:30" or "09:30:15" to ms. A missing seconds part means the start or the end of that minute.
+function clockMs(s, sec){
+  const m = s.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  return m && +m[1] < 24 && +m[2] < 60 && +(m[3] || 0) < 60 ? (m[1] * 3600 + m[2] * 60 + +(m[3] ?? sec)) * 1000 : null;
+}
+$('#calApply').onclick = () => {
+  const from = clockMs($('#calFrom').value, 0), to = clockMs($('#calTo').value, 59);
+  if (from === null || to === null){ $('#calHint').textContent = 'Type times as hours and minutes, such as 09:30 or 17:45:10.'; $(from === null ? '#calFrom' : '#calTo').focus(); return; }
+  const a = wallToTs(viewZone, cal.a * DAY + from), b = wallToTs(viewZone, (cal.b ?? cal.a) * DAY + to);
+  if (a > b){ $('#calHint').textContent = '"From" must be before "To".'; $('#calFrom').focus(); return; }
+  timeLo = a; timeHi = b + 999; page = 0; $('#cal').hidePopover(); render();
+};
+for (const s of ['#calFrom', '#calTo']) $(s).onkeydown = e => { if (e.key === 'Enter' && cal.a !== null) $('#calApply').click(); };
+/* ---------- end calendar ---------- */
 $('#btnWhole').onclick = () => { timeLo = timeHi = null; page = 0; render(); };
 $('#ipSel').onchange = e => setIpField(e.target.value);
 document.querySelector('.tabs').addEventListener('click', e => {
