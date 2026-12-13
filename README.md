@@ -65,9 +65,9 @@ Expects W3C extended log files as produced by IIS (`#Fields:` directive present)
 
 ## Large logs
 
-Above about 300 MB in total, requests no longer fit in a browser tab. The viewer then reads the log once, with a progress bar and a Cancel button, and shows totals, threats, IPs, endpoints and logins for the whole log.
+Above about 300 MB in total, requests no longer fit in a browser tab. The viewer then reads the log once, using up to four processor cores, with a progress bar and a Cancel button, and shows totals, threats, IPs, endpoints and logins for the whole log.
 
-To see individual requests, pick a time range or a filter and press **Load matching requests**. Up to 500,000 can be loaded at a time. Time ranges are quick because only that part of the file is read; other filters read the whole log again.
+To see individual requests, pick a time range or a filter and press **Load matching requests**. Up to 500,000 can be loaded at a time. Time ranges are quick because only that part of the file is read. Other filters read the whole log again, but skip lines that can't match an IP, endpoint or search word.
 
 In the whole-log view, peaks, p95 times and "top" columns are close estimates. If there are more than 200,000 different IPs, URLs or user agents, the rarest may be left out of the lists; request totals stay exact.
 

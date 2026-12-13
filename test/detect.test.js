@@ -135,9 +135,9 @@ test('large logs: reading in pieces gives the same totals', async () => {
     + section('/* ---------- parsing ---------- */', '/* ---------- archive intake') + section('/* ---------- large logs ---------- */', '/* ---------- end large logs ---------- */')
     + section('/* ---------- threat detection ---------- */', '/* ---------- end threat detection ---------- */') + section('/* ---------- browser and OS ---------- */', '/* ---------- end browser and OS ---------- */')
     + `globalThis.read = async (text, size) => {
-        CHUNK = size; big = newBig(); let map = null, all = '';
-        await eachChunk(new Blob([text]), t => { all += t; map = eachLine(t, map, (line, m, i) => countRow(big, parseLine(line, m, 'f'), line, i)); });
-        return {all, n: big.n, logins: big.logins, kept: big.kept.length, ip: bigAggs('ip'), uri: bigAggs('uri')};
+        CHUNK = size; big = newBig(); let head = null, all = '', hits = 0; const c = {}, blob = new Blob([text]);
+        await eachChunk(blob, 0, blob.size, t => { all += t; eachHit(t, head, ['caf\u00e9/1', 'post'], () => hits++); head = eachLine(t, head, (line, m, at, h) => countRow(big, parseLine(line, m, 'f'), line, c, at, h)); });
+        return {all, hits, starts: await Promise.all([0, 1, 90, 1e9].map(p => lineStart(blob, p))), n: big.n, logins: big.logins, kept: big.kept.length, ip: bigAggs('ip'), uri: bigAggs('uri')};
       }; globalThis.slots = ms => slotMs(slotOf(ms));`, c);
   const lines = ['#Fields: date time s-ip cs-method cs-uri-stem c-ip sc-status time-taken'];
   for (let i = 0; i < 300; i++) lines.push(`2026-12-09 08:00:${String(i % 60).padStart(2, '0')} 10.0.0.5 ${i % 10 ? 'GET' : 'POST'} /caf\u00e9/${i % 7} 192.0.2.${i % 3} ${i % 50 ? 200 : 500} ${i * 10}`);
@@ -147,6 +147,9 @@ test('large logs: reading in pieces gives the same totals', async () => {
     const r = await c.read(text, size);
     assert.equal(r.all, text);
     assert.deepEqual([r.n, r.logins, r.kept], [301, 30, 1]);
+    assert.equal(r.hits, lines.filter(l => /POST \/caf\u00e9\/1/.test(l)).length);
+    const first = lines[0].length + 2, bytes = Buffer.byteLength(text);
+    assert.deepEqual([...r.starts], [0, first, first + Buffer.byteLength(lines[1]) + 2, bytes]);
     assert.equal(r.ip.find(a => a.key === '192.0.2.0').count, 100);
     assert.equal(r.uri.find(a => a.key === '/caf\u00e9/1').count, 43);
   }

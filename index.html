@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>IIS Log Viewer — IP &amp; User-Agent Triage</title>
 <!-- The page may only contact these two sites, and only when you press a lookup button in Settings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://get.geojs.io https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; worker-src blob:; connect-src https://get.geojs.io https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#08090a">
 <meta name="description" content="Client-side W3C IIS log viewer — spot attacks, failed logins, errors and slow pages without uploading anything.">
 <link rel="icon" type="image/svg+xml" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="%230f1011"/><rect x="11" y="37" width="11" height="17" rx="3" fill="%235c6274"/><rect x="26.5" y="12" width="11" height="42" rx="3" fill="%23ffffff"/><rect x="42" y="27" width="11" height="27" rx="3" fill="%235c6274"/></svg>'>
@@ -369,6 +369,7 @@
 
 <script>
 'use strict';
+const SOURCE = document.currentScript.textContent;   // background workers run parts of this same script
 /* ---------- state ---------- */
 let rows = [];                 // parsed request rows
 let files = [];                // file names loaded
@@ -462,11 +463,19 @@ async function copyText(text){
 
 /* ---------- parsing ---------- */
 const fieldVal = (r, f) => { const i = r.map[f]; const v = i === undefined ? '' : (r.raw[i] ?? ''); return v === '-' ? '' : v; };
-function parseHeader(line){
-  const map = {}; // field name -> index
-  line.slice(8).trim().split(/\s+/).forEach((f, i) => { f = f.toLowerCase(); map[f] = i; fieldNames.add(f); });
-  return map;
+// A substring keeps its entire parent text in memory. This makes a copy that doesn't.
+const detach = s => (' ' + s).slice(1);
+const heads = new Map();       // "#Fields: ..." line -> {head, map: field name -> index}
+function headOf(line){
+  let h = heads.get(line);
+  if (!h){
+    h = {head:detach(line), map:{}};
+    h.head.slice(8).trim().split(/\s+/).forEach((f, i) => { h.map[f.toLowerCase()] = i; });
+    heads.set(h.head, h);
+  }
+  return h;
 }
+const mapOf = head => head && headOf(head).map;
 let lastStamp = '', lastWall = 0;  // neighbouring rows usually share a second
 function parseLine(line, map, fname){
   const p = line.split(' ');
@@ -498,16 +507,33 @@ function parseLine(line, map, fname){
   r.ip = fieldVal(r, ipField);
   return r;
 }
-// Calls onLine(line, map, line number) for each data line. Returns the field map in force at the end.
-function eachLine(text, map, onLine){
+// Calls onLine(line, map, position, head) for each data line. Returns the #Fields line in force at the end.
+function eachLine(text, head, onLine){
   const lines = text.split('\n');
-  for (let i = 0; i < lines.length; i++){
+  let map = mapOf(head);
+  for (let i = 0, at = 0; i < lines.length; at += lines[i++].length + 1){
     const line = lines[i].trim();
     if (!line) continue;
-    if (line[0] === '#'){ if (line.startsWith('#Fields:')) map = parseHeader(line); }
-    else if (map) onLine(line, map, i);
+    if (line[0] === '#'){
+      if (line.startsWith('#Fields:')){ ({head, map} = headOf(line)); for (const f in map) fieldNames.add(f); }
+    } else if (map) onLine(line, map, at, head);
   }
-  return map;
+  return head;
+}
+// The same, but only for lines containing every one of the lowercase words. Other lines are never split up.
+function eachHit(text, head, words, onLine){
+  const low = text.toLowerCase();
+  if (!words.every(w => low.includes(w))) return;
+  if (low.length !== text.length) return void eachLine(text, head, onLine);   // a few letters change length in lowercase
+  let next = text.indexOf('#Fields:');
+  for (let p = low.indexOf(words[0]); p >= 0;){
+    const a = low.lastIndexOf('\n', p) + 1, z = low.indexOf('\n', p), end = z < 0 ? low.length : z;
+    for (; next >= 0 && next < a; next = text.indexOf('#Fields:', next + 8))
+      if (!text.slice(text.lastIndexOf('\n', next) + 1, next).trim()) ({head} = headOf(text.slice(next, text.indexOf('\n', next)).trim()));
+    const line = text.slice(a, end).trim();
+    if (head && line[0] !== '#' && (words.length === 1 || words.every(w => low.slice(a, end).includes(w)))) onLine(line, mapOf(head), a, head);
+    p = low.indexOf(words[0], end);
+  }
 }
 function parseText(text, fname){
   const out = [];
@@ -630,7 +656,7 @@ function startJob(text, canCancel){
   return job;
 }
 function endJob(){ job = null; $('#busy').hidden = true; $('#main').inert = $('#dropzone').inert = false; }
-$('#btnCancel').onclick = () => { if (job) job.cancel = true; };
+$('#btnCancel').onclick = () => { if (job){ job.cancel = true; job.stop?.(); } };
 const paint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 30))); // let the overlay show
 
 function showError(msg){
@@ -690,28 +716,29 @@ async function loadFiles(list){
 }
 
 /* ---------- large logs ---------- */
-// Above BIG_BYTES the rows no longer fit in a browser tab. One pass over the files builds totals for the whole log,
+// Above BIG_BYTES the rows no longer fit in a browser tab. One pass over the files, shared between background
+// workers, builds totals for the whole log,
 // keeps the suspicious requests, and notes which times each piece covers. "Load matching requests" then reads
 // only the pieces it needs, and the result behaves like an ordinary log.
-let BIG_BYTES = 300e6, CHUNK = 4 << 20, KEYS_MAX = 200000, PART_MAX = 500000;
+let BIG_BYTES = 300e6, CHUNK = 4 << 20, TASK = 32 << 20, WORKERS_MAX = 4, KEYS_MAX = 200000, PART_MAX = 500000;
 const HITS_MAX = 100000, LOGIN_MAX = 1000000;
 let sources = [];              // [{name, blob}] for every open log
 let big = null;                // whole-log totals, or null for an ordinary log
 const whole = () => !!big && !big.part;
 
-// A substring keeps its entire parent text in memory. This makes a copy that doesn't.
-const detach = s => (' ' + s).slice(1);
 // Response times in steps of about 9%, so a p95 needs no list of every time
 const slotOf = ms => ms < 16 ? Math.max(0, ms) : 16 + Math.floor(Math.log2(ms / 16) * 8);
 const slotMs = i => i < 16 ? i : Math.round(16 * 2 ** ((i - 15.5) / 8));
 
+// Drops the rarest values to make room
+function prune(b, dim){
+  const m = b[dim]; b.pruned.add(dim);
+  for (let t = 1; m.size > KEYS_MAX / 2; t *= 2) for (const [k, x] of m) if (x.count <= t) m.delete(k);
+}
 function tally(b, dim, key, r, alt){
   const m = b[dim]; let a = m.get(key);
   if (!a){
-    if (m.size >= KEYS_MAX){ // drop the rarest values to make room
-      b.pruned.add(dim);
-      for (let t = 1; m.size > KEYS_MAX / 2; t *= 2) for (const [k, x] of m) if (x.count <= t) m.delete(k);
-    }
+    if (m.size >= KEYS_MAX) prune(b, dim);
     key = detach(key);
     a = {key, count:0, c2:0, c3:0, c4:0, c5:0, c0:0, tt:0, hist:[], alts:new Map(), first:Infinity, last:0, min:0, minN:0, peak:0};
     m.set(key, a);
@@ -743,10 +770,11 @@ function bigAggs(dim){
 }
 
 const newBig = () => ({n:0, lo:Infinity, hi:0, c4:0, c5:0, logins:0, uri:new Map(), ip:new Map(), ua:new Map(), browser:new Map(), os:new Map(),
-  mins:new Map(), errs:new Map(), login:new Map(), loginN:0, methods:new Set(), sites:new Map(), maps:new Map(), chunks:[], kept:[], keptN:{},
-  probers:new Set(), pruned:new Set(), capped:false, part:null});
+  mins:new Map(), errs:new Map(), login:new Map(), loginN:0, methods:new Set(), sites:new Map(), heads:new Set(), chunks:[], kept:[], keptN:{},
+  probers:new Set(), partials:new Map(), pruned:new Set(), capped:false, part:null});
 
-function countRow(b, r, line, at){
+// c is the chunk the line is in, and at its position there
+function countRow(b, r, line, c, at, head){
   b.n++;
   const min = r.ts && Math.floor(r.ts / 60000);
   if (r.ts){
@@ -771,12 +799,49 @@ function countRow(b, r, line, at){
     let x = m.get(k); if (!x){ m.set(k, x = {ts:t, ip:k, ok:0, fail:0}); b.loginN++; }
     loginOk(r) ? x.ok++ : x.fail++;
   }
-  // Requests the threat rules need. Files are read in time order, so a partial download only matters once its client has probed.
-  const kind = isNemesis(r) ? 'attack' : isOutputRead(r) ? 'read' : r.status === '206' ? (r.win32 === '998' ? 'leak' : b.probers.has(r.sip + ' ' + r.ip) && 'partial') : isShortName(r) && 'short';
+  // Requests the threat rules need. An ordinary partial download only matters if its client also probed for short names,
+  // which another worker may have seen, so only note where each client's are.
+  const kind = isNemesis(r) ? 'attack' : isOutputRead(r) ? 'read' : r.status === '206' ? (r.win32 === '998' ? 'leak' : 'partial') : isShortName(r) && 'short';
   if (!kind) return;
-  if (kind === 'short' && b.probers.size < KEYS_MAX) b.probers.add(detach(r.sip + ' ' + r.ip));
-  if ((b.keptN[kind] = (b.keptN[kind] || 0) + 1) > HITS_MAX){ b.capped = true; return; }
-  const copy = parseLine(detach(line), r.map, r.file); copy.ts = r.ts; copy.at = at; b.kept.push(copy);
+  const client = r.sip + ' ' + r.ip;
+  if (kind === 'partial'){
+    c.partial = true;
+    const at = b.partials.get(client);
+    if (at){ if (at[at.length - 1] !== c) at.push(c); }
+    else if (b.partials.size < KEYS_MAX) b.partials.set(detach(client), [c]); else b.morePartials = true;
+    return;
+  }
+  if (kind === 'short' && b.probers.size < KEYS_MAX && !b.probers.has(client)) b.probers.add(detach(client));
+  if ((b.keptN[kind] = (b.keptN[kind] || 0) + 1) > HITS_MAX) b.capped = true;
+  else b.kept.push({line:detach(line), head, c, at, kind});
+}
+// Adds one worker's totals to another's
+function mergeBig(b, x){
+  for (const k of ['n','c4','c5','logins','loginN']) b[k] += x[k];
+  b.lo = Math.min(b.lo, x.lo); b.hi = Math.max(b.hi, x.hi);
+  for (const dim of ['uri','ip','ua','browser','os']){
+    const m = b[dim];
+    for (const [k, y] of x[dim]){
+      const a = m.get(k); if (!a){ m.set(k, y); continue; }
+      for (const f of ['count','c2','c3','c4','c5','c0','tt']) a[f] += y[f];
+      for (const s in y.hist) a.hist[s] = (a.hist[s] || 0) + y.hist[s];
+      for (const [alt, n] of y.alts) a.alts.set(alt, (a.alts.get(alt) || 0) + n);
+      if (y.first < a.first) a.first = y.first; if (y.last > a.last) a.last = y.last; if (y.peak > a.peak) a.peak = y.peak;
+    }
+    if (m.size > KEYS_MAX) prune(b, dim);
+  }
+  for (const [k, y] of x.mins){ const a = b.mins.get(k); if (a){ a.ok += y.ok; a.c4 += y.c4; a.c5 += y.c5; } else b.mins.set(k, y); }
+  for (const dim of ['errs','sites']) for (const [k, n] of x[dim]) b[dim].set(k, (b[dim].get(k) || 0) + n);
+  for (const [t, ips] of x.login){
+    const m = b.login.get(t); if (!m){ b.login.set(t, ips); continue; }
+    for (const [ip, y] of ips){ const a = m.get(ip); if (a){ a.ok += y.ok; a.fail += y.fail; b.loginN--; } else m.set(ip, y); }
+  }
+  for (const [k, at] of x.partials) b.partials.set(k, (b.partials.get(k) || []).concat(at));
+  for (const dim of ['methods','heads','probers','pruned']) for (const k of x[dim]) b[dim].add(k);
+  for (const c of x.chunks) b.chunks.push(c);
+  for (const k of x.kept) b.kept.push(k);
+  b.capped ||= x.capped; b.morePartials ||= x.morePartials;
+  return b;
 }
 
 // Log time to real time, reusing the zone offset within each quarter hour
@@ -785,60 +850,208 @@ function clock(zone){
   return w => { if (!w) return 0; const k = Math.floor(w / 900000); if (k !== q){ q = k; off = w - wallToTs(zone, w); } return w - off; };
 }
 
-// Reads a log in pieces that end on a line break. cb(text, start, end) is called for each.
-async function eachChunk(blob, cb){
+// Reads part of a log in pieces that end on a line break. cb(text, start, end) is called for each.
+async function eachChunk(blob, from, to, cb){
   let size = CHUNK;
-  for (let at = 0; at < blob.size;){
-    const u = await bytesOf(blob.slice(at, at + size));
-    const last = at + u.length >= blob.size, len = last ? u.length : u.lastIndexOf(10) + 1;
-    if (!len){ if (size > 1e8) throw new Error('it has a line longer than 100 MB'); size *= 2; continue; }
+  for (let at = from; at < to;){
+    const u = await bytesOf(blob.slice(at, Math.min(to, at + size)));
+    const last = at + u.length >= to || !u.length, len = last ? u.length : u.lastIndexOf(10) + 1;
+    if (!len){ if (last) return; if (size > 1e8) throw new Error('it has a line longer than 100 MB'); size *= 2; continue; }
     size = CHUNK;
-    if (cb(td.decode(u.subarray(0, len)), at, at + len) === false) return;
+    cb(td.decode(u.subarray(0, len)), at, at + len);
     at += len;
   }
+}
+// The first line start at or after a position
+async function lineStart(blob, at){
+  if (at <= 0) return 0;
+  for (at--; at < blob.size; at += 65536){
+    const i = (await bytesOf(blob.slice(at, at + 65536))).indexOf(10);
+    if (i >= 0) return at + i + 1;
+  }
+  return blob.size;
+}
+
+/* Work done in the background workers */
+let work = null;               // {srcs, b, toTs} in the thread doing the work
+async function serve(m, tell){
+  if (m.op === 'start'){ work = {srcs:m.srcs, b:newBig(), toTs:clock(logZone)}; return; }
+  if (m.op === 'finish'){ const b = work.b; work = null; return b; }
+  return m.op === 'scan' ? scanTask(m, tell) : findTask(m, tell);
+}
+async function scanTask({s, start, end, head}, tell){
+  const {srcs, b, toTs} = work;
+  await eachChunk(srcs[s].blob, start, end, (text, start, end) => {
+    const c = {s, start, end, head, n:0, next:null, lo:Infinity, hi:0, partial:false}; b.chunks.push(c);
+    head = c.next = eachLine(text, head, (line, map, at, h) => {
+      const r = parseLine(line, map, ''); r.ts = toTs(r.wall);
+      if (r.ts){ if (r.ts < c.lo) c.lo = r.ts; if (r.ts > c.hi) c.hi = r.ts; }
+      c.n++; b.heads.add(h);
+      countRow(b, r, line, c, at, h);
+    });
+    tell({bytes:end - start, n:c.n});
+  });
+}
+// Finds lines for "Load matching requests", or the partial downloads of the given clients
+async function findTask({chunks, words, clients}, tell){
+  const {srcs, toTs} = work, lines = [], no = [], at = [], hs = [], who = new Map();
+  for (const c of chunks){
+    const text = td.decode(await bytesOf(srcs[c.s].blob.slice(c.start, c.end))), before = lines.length;
+    const test = (line, map, pos, head) => {
+      if (lines.length > PART_MAX) return;   // one extra shows that there are more
+      const r = parseLine(line, map, ''); r.ts = toTs(r.wall);
+      if (clients){ if (r.status !== '206' || r.win32 === '998' || !clients.has(r.sip + ' ' + r.ip)) return; }
+      else {
+        if (timeLo !== null && !(r.ts >= timeLo && r.ts <= timeHi)) return;
+        let w = who.get(r.ua); if (!w){ if (who.size > KEYS_MAX) who.clear(); who.set(detach(r.ua), w = parseUa(r.ua)); }
+        r.browser = w.browser || 'Unknown'; r.os = w.os || 'Unknown';
+        if (!baseMatch(r)) return;
+      }
+      lines.push(line); no.push(c.no); at.push(pos); hs.push(head);
+    };
+    words.length ? eachHit(text, c.head, words, test) : eachLine(text, c.head, test);
+    tell({bytes:c.end - c.start, n:lines.length - before});
+  }
+  return {text:lines.join('\n'), no, at, heads:hs};
+}
+
+// Settings the workers need to make the same decisions as the page
+const getState = geoToo => ({classes, method, site, country, qTerms, drillIp, drillUa, drillUri, drillBrowser, drillOs, timeLo, timeHi, ipField, logZone, loginSrc,
+  CHUNK, KEYS_MAX, PART_MAX, quick:[...quick], online:geoToo ? online : [], lists:geoToo ? lists : [], mmdb:geoToo && geoDb ? new Blob([geoDb.u]) : null});
+async function setState(s){
+  ({classes, method, site, country, qTerms, drillIp, drillUa, drillUri, drillBrowser, drillOs, timeLo, timeHi, ipField, logZone, loginSrc, CHUNK, KEYS_MAX, PART_MAX} = s);
+  loginRe = new RegExp(loginSrc || '(?!)', 'i');
+  for (const q of s.quick) quick.add(q);
+  for (const [k, v] of s.online) online.set(k, v);
+  for (const [k, v] of s.lists) lists.set(k, v);
+  if (s.mmdb) geoDb = new Mmdb(await s.mmdb.arrayBuffer());
+}
+let workerUrl = '';
+function newWorker(tell){
+  if (!workerUrl){
+    const part = (a, b) => { const find = (x, from) => { const i = SOURCE.indexOf('/* ---------- ' + x + ' ', from); if (i < 0) throw new Error('no section ' + x); return i; }, i = find(a, 0); return SOURCE.slice(i, find(b, i)); };
+    workerUrl = URL.createObjectURL(new Blob(["'use strict'; const td = new TextDecoder(), bytesOf = async b => new Uint8Array(await b.arrayBuffer());\n",
+      part('state', 'IIS'), part('time zones', 'end time zones'), part('parsing', 'archive intake'), part('local IP data:', 'online locations'),
+      part('threat detection', 'end threat detection'), part('browser and OS', 'end browser and OS'), part('filtering', 'rendering'), part('large logs', 'end large logs'),
+      `onmessage = async ({data:m}) => {
+        try { if (m.state) await setState(m.state); postMessage({ok:await serve(m, tell => postMessage({tell}))}); }
+        catch (e){ postMessage({error:{name:e.name, message:e.message}}); }
+      };`]));
+  }
+  const w = new Worker(workerUrl); let yes, no;
+  w.onmessage = ({data:d}) => d.tell ? tell(d.tell) : d.error ? no(Object.assign(new Error(d.error.message), {name:d.error.name})) : yes(d.ok);
+  w.onerror = e => no(new Error(e.message || 'a background worker stopped'));
+  return {call:m => new Promise((a, b) => { yes = a; no = b; w.postMessage(m); }), end:() => w.terminate()};
+}
+// Shares tasks between workers, in order. Returns each task's result, or with finish each worker's totals.
+async function runTasks(srcs, tasks, job, {finish, geoToo, text, total, enough}){
+  const t0 = performance.now(), results = [], totals = [];
+  let bytes = 0, n = 0, next = 0, team = [];
+  const tell = x => { bytes += x.bytes; n += x.n; if (!job.cancel) progress(job, bytes < total ? text(n) : 'Putting the results together…', bytes, total, t0); };
+  const start = {op:'start', srcs:srcs.map(s => ({blob:s.blob})), state:getState(geoToo)};
+  const size = Math.max(1, Math.min((geoToo && geoDb) || navigator.deviceMemory < 8 ? 2 : WORKERS_MAX, (navigator.hardwareConcurrency || 2) - 1, tasks.length));   // every worker holds its own totals, or its own copy of the location file
+  const stopped = new Promise((_, no) => { job.stop = () => no(CANCEL); }); stopped.catch(() => {});
+  if (job.cancel) throw CANCEL;
+  try {
+    try {
+      for (let i = 0; i < size; i++) team.push(newWorker(tell));
+      await Promise.race([stopped, Promise.all(team.map(w => w.call(start)))]);
+    } catch (e){ // workers are blocked here: do the work on the page instead
+      if (e === CANCEL) throw e;
+      console.warn('Reading without background workers:', e.message);
+      team.forEach(w => w.end());
+      team = [{call:m => serve(m, x => { tell(x); if (job.cancel) throw CANCEL; }), end(){}}];
+      await team[0].call(start);
+    }
+    await Promise.race([stopped, Promise.all(team.map(async (w, i) => {
+      while (next < tasks.length && !enough?.(n)){ const k = next++; results[k] = await w.call(tasks[k]); }
+      if (finish) totals[i] = await w.call({op:'finish'});
+    }))]);
+  } finally { team.forEach(w => w.end()); job.stop = null; }
+  return finish ? totals : results;
+}
+// Splits chunks into tasks of up to TASK bytes
+function findTasks(chunks, words, clients){
+  const out = []; let size = Infinity;
+  for (const c of chunks){
+    if (size > TASK){ out.push({op:'find', chunks:[], words, clients}); size = 0; }
+    out[out.length - 1].chunks.push({no:c.no, s:c.s, start:c.start, end:c.end, head:c.head}); size += c.end - c.start;
+  }
+  return out;
+}
+const placeOf = (no, at) => no * 2 ** 28 + at;   // where a request is in the whole log
+function toRow(b, srcs, toTs, line, head, no, at){
+  const r = parseLine(line, mapOf(head), srcs[b.chunks[no].s].name); r.ts = toTs(r.wall); r.at = placeOf(no, at);
+  return r;
+}
+function foundRows(b, srcs, results){
+  const toTs = clock(logZone), out = [];
+  for (const x of results) if (x?.no.length) x.text.split('\n').forEach((line, i) => out.push(toRow(b, srcs, toTs, line, x.heads[i], x.no[i], x.at[i])));
+  return out;
 }
 
 const lengthOf = s => s < 10 ? 'a few seconds' : s < 90 ? 'about ' + Math.round(s / 10) * 10 + ' seconds' : 'about ' + plural(Math.round(s / 60), 'minute');
 function progress(job, text, done, total, t0){
-  if (job.cancel) throw CANCEL;
   const s = (performance.now() - t0) / 1000;
   job.show(text, `${fmt(Math.round(done / 1e6))} of ${fmt(Math.round(total / 1e6))} MB${s > 2 && done < total ? ', ' + lengthOf(s / done * (total - done)) + ' left' : ''}`, total ? done / total : 1);
 }
 
 // Reads every log once and switches to the whole-log view. Nothing changes if this is cancelled or fails.
 async function openBig(srcs, job){
-  const was = ipField, notice = $('#notice').hidden, b = newBig(), toTs = clock(logZone);
+  const was = ipField, notice = $('#notice').hidden;
+  let b;
   try {
     for (const s of srcs){ // first lines: which fields are logged, and when the file starts
       s.from = Infinity;
-      const head = td.decode(await bytesOf(s.blob.slice(0, 65536)));
-      eachLine(head.slice(0, head.lastIndexOf('\n') + 1), null, (line, map) => { if (s.from === Infinity) s.from = parseLine(line, map, '').wall || Infinity; });
+      const text = td.decode(await bytesOf(s.blob.slice(0, 65536)));
+      s.head = eachLine(text.slice(0, text.lastIndexOf('\n') + 1), null, (line, map) => { if (s.from === Infinity) s.from = parseLine(line, map, '').wall || Infinity; });
     }
     srcs = [...srcs].sort((x, y) => x.from === y.from ? 0 : x.from - y.from);
     preferRealIp();
-    const total = srcs.reduce((n, s) => n + s.blob.size, 0), t0 = performance.now();
-    let done = 0;
-    for (const s of srcs){
-      const before = b.n; let map = null;
-      await eachChunk(s.blob, (text, start, end) => {
-        const c = {s, start, end, map, lo:Infinity, hi:0}, no = b.chunks.push(c) - 1;
-        map = eachLine(text, map, (line, m, i) => {
-          const r = parseLine(line, m, s.name); r.ts = toTs(r.wall);
-          if (r.ts){ if (r.ts < c.lo) c.lo = r.ts; if (r.ts > c.hi) c.hi = r.ts; }
-          countRow(b, r, line, no * 8388608 + i);
-          if (!b.maps.has(m)) b.maps.set(m, {map:m});
-        });
-        done += end - start;
-        progress(job, `Reading the log: ${fmt(b.n)} requests`, done, total, t0);
-      });
-      s.count = b.n - before;
+    let tasks = [];
+    for (const [s, {blob, head}] of srcs.entries()) for (let at = 0; at < blob.size;){
+      const end = await lineStart(blob, at + TASK);
+      tasks.push({op:'scan', s, start:at, end, head:at ? head : null}); at = end;
     }
-    b.rate = total / (performance.now() - t0);
+    const total = srcs.reduce((n, s) => n + s.blob.size, 0), t0 = performance.now();
+    const text = n => `Reading the log: ${fmt(n)} requests`;
+    for (let tries = 1;; tries++){
+      b = (await runTasks(srcs, tasks, job, {finish:true, total, text})).reduce(mergeBig);
+      b.chunks.sort((x, y) => x.s - y.s || x.start - y.start);
+      // Tasks in the middle of a file assume the fields listed at its top. If they changed partway, read again with the right ones.
+      const right = new Map(); let head = null, s = -1, ok = true;
+      b.chunks.forEach((c, i) => {
+        c.no = i; if (c.s !== s){ s = c.s; head = null; }
+        right.set(c.s + ' ' + c.start, head);
+        if (c.head !== head) ok = false;
+        head = c.next !== c.head ? c.next : head;
+      });
+      if (ok || tries > 4) break;
+      tasks = tasks.map(t => ({...t, head:right.get(t.s + ' ' + t.start)}));
+    }
     if (!b.n) throw new Error('no data rows found. Is it W3C format with a #Fields line?');
+    b.rate = total / (performance.now() - t0);
+
+    const toTs = clock(logZone), seen = {};
+    const found = b.kept.sort((x, y) => x.c.no - y.c.no || x.at - y.at).filter(k => {
+      if ((seen[k.kind] = (seen[k.kind] || 0) + 1) <= HITS_MAX) return true;
+      b.capped = true;
+    }).map(k => toRow(b, srcs, toTs, k.line, k.head, k.c.no, k.at));
+    // Partial downloads by clients that probed for short names
+    const places = b.morePartials ? b.chunks.filter(c => c.partial) : [...new Set([...b.probers].flatMap(k => b.partials.get(k) || []))].sort((x, y) => x.no - y.no);
+    if (b.probers.size && places.length){
+      const more = foundRows(b, srcs, await runTasks(srcs, findTasks(places, [], b.probers), job,
+        {total:places.reduce((n, c) => n + c.end - c.start, 0), text:() => 'Checking suspicious clients', enough:n => n > HITS_MAX}));
+      if (more.length > HITS_MAX) b.capped = true;
+      for (const r of more.slice(0, HITS_MAX)) found.push(r);
+    }
+    detectThreats(found); addClientInfo(found);
+    b.kept = found.filter(r => r.hits); b.hitsAt = new Map(b.kept.map(r => [r.at, r.hits]));
   } catch (e){ ipField = was; $('#notice').hidden = notice; throw e; }
-  b.probers = null;
-  detectThreats(b.kept); addClientInfo(b.kept);
-  b.kept = b.kept.filter(r => r.hits); b.hitsAt = new Map(b.kept.map(r => [r.at, r.hits]));
+  b.probers = b.partials = null;
+  for (const s of srcs) s.count = 0;
+  for (const c of b.chunks) srcs[c.s].count += c.n;
+  for (const h of b.heads) for (const f in mapOf(h)) fieldNames.add(f);
   big = b; sources = srcs; rows = b.kept; timeLo = timeHi = null; page = 0;
   files = srcs.map(s => s.name + ' (' + fmt(s.count) + ')');
 }
@@ -855,32 +1068,33 @@ async function rescan(undo){
 const inRange = c => timeLo === null || (c.hi >= timeLo && c.lo <= timeHi);
 const partBytes = () => big.chunks.reduce((n, c) => n + (inRange(c) ? c.end - c.start : 0), 0);
 const threatOnly = () => quick.has('threat') || !!drillRule;   // these are all in memory already
+// Could a search word match text the viewer adds itself (browser, OS, location, blacklist) instead of the log line?
+function isDerived(t){
+  if (big.pruned.has('browser') || big.pruned.has('os')) return true;
+  const has = s => s.toLowerCase().includes(t);
+  if (has('Unknown') || [...big.browser.keys(), ...big.os.keys()].some(has)) return true;
+  if (lists.size && (/^\d{1,2}$/.test(t) || has('not listed: IPsum (on lists), list), FireHOL L2'))) return true;
+  if (!locOn()) return false;
+  if (geoDb) return big.pruned.has('ip') || [...big.ip.keys()].some(ip => has(geoCountry(geoOf(ip))));
+  return has('private / internal') || [...online.values()].some(o => has(o.city + ', ' + o.country));
+}
+// Lowercase text that every matching line must contain, longest first. Lines without it can be skipped unread.
+function mustContain(){
+  const w = [drillIp, drillUri, site && '/' + site, drillUa && drillUa.replace(/ /g, '+')].filter(Boolean).map(x => x.toLowerCase());
+  for (const {t, neg} of qTerms) if (!neg && !isDerived(t)) w.push(t);
+  return w.sort((x, y) => y.length - x.length);
+}
 async function loadPart(){
   if (job) return;
-  const label = activeFilters().map(f => f.label + ': ' + f.val).join(', '), toTs = clock(logZone), out = [], who = new Map();
-  const todo = big.chunks.filter(inRange), total = partBytes(), must = [drillIp, drillUri].filter(Boolean);
-  const j = startJob('Loading matching requests…', true), t0 = performance.now();
-  let done = 0, full = false;
+  const label = activeFilters().map(f => f.label + ': ' + f.val).join(', ');
+  const j = startJob('Loading matching requests…', true);
   try {
-    for (const c of todo){
-      const text = td.decode(await bytesOf(c.s.blob.slice(c.start, c.end))), no = big.chunks.indexOf(c);
-      if (must.every(x => text.includes(x))) eachLine(text, c.map, (line, map, i) => {
-        if (full || !must.every(x => line.includes(x))) return;
-        let r = parseLine(line, map, c.s.name); r.ts = toTs(r.wall);
-        if (timeLo !== null && !(r.ts >= timeLo && r.ts <= timeHi)) return;
-        const set = x => { let w = who.get(x.ua); if (!w){ if (who.size > KEYS_MAX) who.clear(); who.set(detach(x.ua), w = parseUa(x.ua)); } x.browser = w.browser || 'Unknown'; x.os = w.os || 'Unknown'; };
-        set(r);
-        if (!baseMatch(r)) return;
-        if (out.length >= PART_MAX){ full = true; return; }
-        const ts = r.ts; r = parseLine(detach(line), map, c.s.name); r.ts = ts; set(r);
-        r.hits = big.hitsAt.get(no * 8388608 + i);
-        out.push(r);
-      });
-      done += c.end - c.start;
-      progress(j, `Loading matching requests: ${fmt(out.length)} found`, done, total, t0);
-      if (full) break;
-    }
+    await paint();
+    const out = foundRows(big, sources, await runTasks(sources, findTasks(big.chunks.filter(inRange), mustContain()), j,
+      {geoToo:!!country || (qTerms.length > 0 && ipDataOn()), total:partBytes(), text:n => `Loading matching requests: ${fmt(n)} found`, enough:n => n > PART_MAX}));
     if (!out.length){ toast('No requests match these filters.'); return; }
+    const full = out.length > PART_MAX; if (full) out.length = PART_MAX;
+    addClientInfo(out); for (const r of out) r.hits = big.hitsAt.get(r.at);
     big.part = {label, full};
     activeFilters().forEach(f => f.clear());
     rows = out; page = 0; tab = 'requests';
@@ -1564,7 +1778,7 @@ function renderOverview(list){
 
 /* ---------- threats ---------- */
 function renderThreats(list){
-  const gaps = missingFields(whole() ? [...big.maps.values()] : rows), t = ts => ts && ts !== Infinity ? fShort(ts, 1) : '—';
+  const gaps = missingFields(whole() ? [...big.heads].map(h => ({map:mapOf(h)})) : rows), t = ts => ts && ts !== Infinity ? fShort(ts, 1) : '—';
   let h = `<div class="ov"><h2>${list.some(r => r.hits) ? 'Attack patterns found' : 'No known attack patterns found'}</h2>`;
   if (gaps.length) h += `<p class="notice"><span>Some files don't log ${esc(gaps.join(', '))}, so part of these checks can't run on them. Turn these fields on in IIS logging to get full coverage.</span></p>`;
   for (const [id, R] of Object.entries(RULES)){
