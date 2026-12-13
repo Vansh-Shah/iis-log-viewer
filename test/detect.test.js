@@ -128,3 +128,27 @@ test('time zones, including daylight saving changes', () => {
   for (const z of [S, 'America/New_York', 'Asia/Kathmandu'])
     for (let t = U(2026, 0, 1); t < U(2027, 0, 1); t += 86400000 * 3 + 12345000) assert.equal(wallToTs(z, t + offsetAt(z, t)), t, z);
 });
+
+test('large logs: reading in pieces gives the same totals', async () => {
+  const c = vm.createContext({Blob, performance, td: new TextDecoder()});
+  vm.runInContext('let ipField = "c-ip", fieldNames = new Set(); const isLogin = r => r.method === "POST", loginOk = r => r.status === "302", bytesOf = async b => new Uint8Array(await b.arrayBuffer());'
+    + section('/* ---------- parsing ---------- */', '/* ---------- archive intake') + section('/* ---------- large logs ---------- */', '/* ---------- end large logs ---------- */')
+    + section('/* ---------- threat detection ---------- */', '/* ---------- end threat detection ---------- */') + section('/* ---------- browser and OS ---------- */', '/* ---------- end browser and OS ---------- */')
+    + `globalThis.read = async (text, size) => {
+        CHUNK = size; big = newBig(); let map = null, all = '';
+        await eachChunk(new Blob([text]), t => { all += t; map = eachLine(t, map, (line, m, i) => countRow(big, parseLine(line, m, 'f'), line, i)); });
+        return {all, n: big.n, logins: big.logins, kept: big.kept.length, ip: bigAggs('ip'), uri: bigAggs('uri')};
+      }; globalThis.slots = ms => slotMs(slotOf(ms));`, c);
+  const lines = ['#Fields: date time s-ip cs-method cs-uri-stem c-ip sc-status time-taken'];
+  for (let i = 0; i < 300; i++) lines.push(`2026-12-09 08:00:${String(i % 60).padStart(2, '0')} 10.0.0.5 ${i % 10 ? 'GET' : 'POST'} /caf\u00e9/${i % 7} 192.0.2.${i % 3} ${i % 50 ? 200 : 500} ${i * 10}`);
+  lines.push('2026-12-09 08:01:00 10.0.0.5 GET /WEB~1.CON 192.0.2.9 404 5');
+  const text = lines.join('\r\n');   // no line break at the end
+  for (const size of [40, 333, 1e6]){   // 40 bytes is shorter than a line
+    const r = await c.read(text, size);
+    assert.equal(r.all, text);
+    assert.deepEqual([r.n, r.logins, r.kept], [301, 30, 1]);
+    assert.equal(r.ip.find(a => a.key === '192.0.2.0').count, 100);
+    assert.equal(r.uri.find(a => a.key === '/caf\u00e9/1').count, 43);
+  }
+  for (const ms of [0, 1, 15, 16, 99, 1234, 30000, 4e9]) assert.ok(Math.abs(c.slots(ms) - ms) <= Math.max(1, ms * 0.05), ms);
+});

@@ -63,6 +63,14 @@ Expects W3C extended log files as produced by IIS (`#Fields:` directive present)
 %SystemDrive%\inetpub\logs\LogFiles\W3SVC<siteId>\u_ex*.log
 ```
 
+## Large logs
+
+Above about 300 MB in total, requests no longer fit in a browser tab. The viewer then reads the log once, with a progress bar and a Cancel button, and shows totals, threats, IPs, endpoints and logins for the whole log.
+
+To see individual requests, pick a time range or a filter and press **Load matching requests**. Up to 500,000 can be loaded at a time. Time ranges are quick because only that part of the file is read; other filters read the whole log again.
+
+In the whole-log view, peaks, p95 times and "top" columns are close estimates. If there are more than 200,000 different IPs, URLs or user agents, the rarest may be left out of the lists; request totals stay exact.
+
 ## Privacy
 
 Log files are parsed in your browser and never uploaded. The page contacts other sites only when you press one of these buttons in **Settings**:

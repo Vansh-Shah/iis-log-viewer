@@ -85,6 +85,7 @@
   .drill .btn{min-height:32px}
   .notice{display:flex;flex-wrap:wrap;gap:10px;align-items:center;background:rgba(240,160,70,.1);border-radius:8px;padding:10px 14px;font-size:13px;color:var(--text)}
   .notice span{flex:1 1 300px}
+  .notice.plain{background:var(--panel-2)}
 
   /* timeline */
   #timeCard{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:12px 16px}
@@ -184,8 +185,11 @@
   #detail dd.note{grid-column:2/4;color:var(--dim)}
   #detail .copy{color:var(--dim)} #detail .copy:hover{color:var(--bright)}
   #toast{position:fixed;inset:auto 0 24px;margin:auto;width:fit-content;max-width:min(560px,calc(100vw - 32px));background:#e6e8ec;color:#08090a;border:0;border-radius:8px;padding:10px 16px}
-  #busy{position:fixed;inset:0;z-index:100;display:flex;gap:12px;align-items:center;justify-content:center;background:rgba(0,0,0,.7);color:var(--bright)}
-  .spin{width:20px;height:20px;border:3px solid var(--line-2);border-top-color:var(--bright);border-radius:50%;animation:spin .8s linear infinite}
+  #busy{position:fixed;inset:0;z-index:100;display:flex;gap:12px;align-items:center;justify-content:center;background:rgba(8,9,10,.92);color:var(--bright)}
+  #busy > div:nth-child(2){width:min(340px,60vw)}
+  #busyMore{color:var(--text);font-size:13px;min-height:20px}
+  #busyBar{width:100%;height:6px;accent-color:#e6e8ec}
+  .spin{flex:none;width:20px;height:20px;border:3px solid var(--line-2);border-top-color:var(--bright);border-radius:50%;animation:spin .8s linear infinite}
   @keyframes spin{to{transform:rotate(1turn)}}
   @media (prefers-reduced-motion:reduce){ .spin{animation:none} }
 
@@ -254,7 +258,7 @@
 
 <dialog id="detail" aria-labelledby="detailTitle"></dialog>
 <div id="toast" popover="manual" role="status"></div>
-<div id="busy" hidden role="status"><div class="spin" aria-hidden="true"></div><span id="busyText">Parsing…</span></div>
+<div id="busy" hidden><div class="spin" aria-hidden="true"></div><div><p id="busyText" role="status">Parsing…</p><p id="busyMore"></p><progress id="busyBar" max="1" aria-label="Progress"></progress></div><button class="btn" id="btnCancel">Cancel</button></div>
 <input type="file" id="fileInput" hidden multiple accept=".log,.txt,.mmdb,.gz,.zip,.tgz,.tar,text/plain,application/gzip,application/zip,application/x-tar">
 
 <div id="dropzone">
@@ -316,6 +320,7 @@
       <button class="btn" id="btnUseCip">Use c-ip instead</button>
       <button class="btn ghost" id="btnNoticeOk">Dismiss</button>
     </div>
+    <div class="notice plain" id="bigBar" hidden></div>
     <div class="summary" id="cards"></div>
     <section id="timeCard" aria-label="Time">
       <div class="times">
@@ -429,86 +434,103 @@ async function copyText(text){
 
 /* ---------- parsing ---------- */
 const fieldVal = (r, f) => { const i = r.map[f]; const v = i === undefined ? '' : (r.raw[i] ?? ''); return v === '-' ? '' : v; };
+function parseHeader(line){
+  const map = {}; // field name -> index
+  line.slice(8).trim().split(/\s+/).forEach((f, i) => { f = f.toLowerCase(); map[f] = i; fieldNames.add(f); });
+  return map;
+}
+let lastStamp = '', lastWall = 0;  // neighbouring rows usually share a second
+function parseLine(line, map, fname){
+  const p = line.split(' ');
+  const g = f => { const i = map[f]; return (i === undefined || p[i] === undefined || p[i] === '-') ? '' : p[i]; };
+  const date = g('date'), time = g('time'), uri = g('cs-uri-stem'), status = g('sc-status'), c = status[0];
+  const stamp = date && time ? date + 'T' + time + 'Z' : '';
+  if (stamp !== lastStamp){ lastStamp = stamp; lastWall = Date.parse(stamp) || 0; }
+  const r = {
+    date, time, wall: lastWall, ts: lastWall,
+    sip: g('s-ip'),
+    method: g('cs-method'),
+    uri,
+    site: (uri.split('/', 2)[1] || '').toLowerCase(),
+    qs: g('cs-uri-query'),
+    port: g('s-port'),
+    user: g('cs-username'),
+    cip: g('c-ip'),   // connecting address, whatever field is shown as the client IP
+    raw: p, map,
+    ua: g('cs(user-agent)').replace(/\+/g,' '),
+    ref: g('cs(referer)').replace(/\+/g,' '),
+    status,
+    cls: c >= '2' && c <= '5' ? c : '0',
+    sub: g('sc-substatus'),
+    win32: g('sc-win32-status'),
+    tt: parseInt(g('time-taken'),10) || 0,
+    bytes: parseInt(g('sc-bytes'),10) || 0,
+    file: fname, ip: '', hits: undefined, browser: '', os: ''
+  };
+  r.ip = fieldVal(r, ipField);
+  return r;
+}
+// Calls onLine(line, map, line number) for each data line. Returns the field map in force at the end.
+function eachLine(text, map, onLine){
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++){
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (line[0] === '#'){ if (line.startsWith('#Fields:')) map = parseHeader(line); }
+    else if (map) onLine(line, map, i);
+  }
+  return map;
+}
 function parseText(text, fname){
   const out = [];
-  let map = null; // field name -> index
-  for (const raw of text.split(/\r?\n/)){
-    const line = raw.trim();
-    if (!line) continue;
-    if (line[0] === '#'){
-      if (line.startsWith('#Fields:')){
-        map = {};
-        line.slice(8).trim().split(/\s+/).forEach((f,i)=> { f = f.toLowerCase(); map[f] = i; fieldNames.add(f); });
-      }
-      continue;
-    }
-    if (!map) continue;
-    const p = line.split(' ');
-    const g = f => { const i = map[f]; return (i === undefined || p[i] === undefined) ? '' : p[i]; };
-    const dash = v => v === '-' ? '' : v;
-    const date = g('date'), time = g('time');
-    const ua = dash(g('cs(user-agent)')).replace(/\+/g,' ');
-    const status = dash(g('sc-status'));
-    out.push({
-      date, time,
-      wall: 0, ts: Date.parse((date && time) ? date + 'T' + time + 'Z' : '') || 0,
-      sip: dash(g('s-ip')),
-      method: dash(g('cs-method')),
-      uri: dash(g('cs-uri-stem')),
-      site: (dash(g('cs-uri-stem')).split('/')[1] || '').toLowerCase(),
-      qs: dash(g('cs-uri-query')),
-      port: dash(g('s-port')),
-      user: dash(g('cs-username')),
-      cip: dash(g('c-ip')),   // connecting address, whatever field is shown as the client IP
-      raw: p, map,
-      ua,
-      ref: dash(g('cs(referer)')).replace(/\+/g,' '),
-      status,
-      cls: /^[2-5]/.test(status) ? status[0] : '0',
-      sub: dash(g('sc-substatus')),
-      win32: dash(g('sc-win32-status')),
-      tt: parseInt(g('time-taken'),10) || 0,
-      bytes: parseInt(g('sc-bytes'),10) || 0,
-      file: fname
-    });
-    out[out.length-1].ip = fieldVal(out[out.length-1], ipField);
-    out[out.length-1].wall = out[out.length-1].ts;
-  }
+  eachLine(text, null, (line, map) => out.push(parseLine(line, map, fname)));
   return out;
 }
 
 /* ---------- archive intake (.gz / .zip / .tar) ---------- */
 const td = new TextDecoder();
-async function decompress(u8, format){
-  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream(format));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+const CANCEL = new Error('cancelled');
+const bytesOf = async blob => new Uint8Array(await blob.arrayBuffer());
+// Unpacks into a Blob piece by piece. The browser can move finished pieces to disk.
+async function decompress(blob, format, job){
+  const reader = blob.stream().pipeThrough(new DecompressionStream(format)).getReader(), done = [];
+  let part = [], n = 0, total = 0;
+  for (let x; !(x = await reader.read()).done;){
+    part.push(x.value); n += x.value.length; total += x.value.length;
+    if (n > 32e6){
+      done.push(new Blob(part)); part = []; n = 0;
+      if (job?.cancel){ reader.cancel().catch(() => {}); throw CANCEL; }
+      job?.show('Unpacking…', fmt(Math.round(total / 1e6)) + ' MB so far');
+    }
+  }
+  return new Blob([...done, ...part]);
 }
-const looksLikeTar = u8 => u8.length > 262 && td.decode(u8.subarray(257, 262)) === 'ustar';
-function parseTar(u8){
+const looksLikeTar = async blob => td.decode(await bytesOf(blob.slice(257, 262))) === 'ustar';
+async function parseTar(blob){
   const entries = [];
   let o = 0;
-  while (o + 512 <= u8.length){
-    const name = td.decode(u8.subarray(o, o + 100)).replace(/\0.*$/, '');
+  while (o + 512 <= blob.size){
+    const h = await bytesOf(blob.slice(o, o + 512));
+    const name = td.decode(h.subarray(0, 100)).replace(/\0.*$/, '');
     if (!name) break;
-    const size = parseInt(td.decode(u8.subarray(o + 124, o + 136)).replace(/\0.*$/, '').trim(), 8) || 0;
-    const type = String.fromCharCode(u8[o + 156]);
-    if (type === '0' || type === '\0' || type === '') entries.push({name, data: u8.subarray(o + 512, o + 512 + size)});
+    const size = parseInt(td.decode(h.subarray(124, 136)).replace(/\0.*$/, '').trim(), 8) || 0;
+    const type = String.fromCharCode(h[156]);
+    if (type === '0' || type === '\0' || type === '') entries.push({name, blob: blob.slice(o + 512, o + 512 + size)});
     o += 512 + Math.ceil(size / 512) * 512;
   }
   return entries;
 }
-async function unzip(u8){
-  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+async function unzip(blob, job){
   // find End Of Central Directory record (scan back through max comment length)
+  const tailAt = Math.max(0, blob.size - 22 - 65535), tail = new DataView(await blob.slice(tailAt).arrayBuffer());
   let eocd = -1;
-  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65535); i--){
-    if (dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
-  }
+  for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
   if (eocd < 0) throw new Error('not a zip file');
-  const count = dv.getUint16(eocd + 10, true);
-  let o = dv.getUint32(eocd + 16, true);
+  const count = tail.getUint16(eocd + 10, true), dirSize = tail.getUint32(eocd + 12, true), dirAt = tail.getUint32(eocd + 16, true);
+  if (count === 0xFFFF || dirAt === 0xFFFFFFFF) throw new Error('this zip is too large to read here, extract it first');
+  const dir = await bytesOf(blob.slice(dirAt, dirAt + dirSize)), dv = new DataView(dir.buffer);
   const entries = [];
-  for (let i = 0; i < count; i++){
+  for (let i = 0, o = 0; i < count && o + 46 <= dir.length; i++){
     if (dv.getUint32(o, true) !== 0x02014b50) break;
     const method = dv.getUint16(o + 10, true),
           compSize = dv.getUint32(o + 20, true),
@@ -516,94 +538,347 @@ async function unzip(u8){
           extraLen = dv.getUint16(o + 30, true),
           commentLen = dv.getUint16(o + 32, true),
           localOff = dv.getUint32(o + 42, true),
-          name = td.decode(u8.subarray(o + 46, o + 46 + nameLen));
+          name = td.decode(dir.subarray(o + 46, o + 46 + nameLen));
     o += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;                       // directory
+    if (!/\.(log|txt)$/i.test(name)){ entries.push({name}); continue; }
     if (compSize === 0xFFFFFFFF || localOff === 0xFFFFFFFF) // zip64
-      { entries.push({name, err: 'zip64 not supported'}); continue; }
-    const lnl = dv.getUint16(localOff + 26, true), lel = dv.getUint16(localOff + 28, true);
-    const start = localOff + 30 + lnl + lel;
-    const comp = u8.subarray(start, start + compSize);
-    if (method === 0) entries.push({name, data: comp});
-    else if (method === 8) entries.push({name, data: await decompress(comp, 'deflate-raw')});
+      { entries.push({name, err: 'too large to read from a zip here, extract it first'}); continue; }
+    const local = new DataView(await blob.slice(localOff, localOff + 30).arrayBuffer());
+    const start = localOff + 30 + local.getUint16(26, true) + local.getUint16(28, true);
+    const comp = blob.slice(start, start + compSize);
+    if (method === 0) entries.push({name, blob: comp});
+    else if (method === 8) entries.push({name, blob: await decompress(comp, 'deflate-raw', job)});
     else entries.push({name, err: 'unsupported compression method ' + method});
   }
   return entries;
 }
-async function extractTexts(f){
+// One opened file -> the logs in it, as [{name, blob}]. Problems go into notes.
+async function toSources(f, notes, job){
   const n = f.name.toLowerCase();
   const isGz = n.endsWith('.gz') || n.endsWith('.tgz'),
         isZip = n.endsWith('.zip'), isTar = n.endsWith('.tar');
-  if (!isGz && !isZip && !isTar) return [{name: f.name, text: await f.text()}];
+  if (!isGz && !isZip && !isTar) return [{name: f.name, blob: f}];
   if (!window.DecompressionStream){
-    files.push(f.name + " (this browser can't unpack archives — extract it first)"); return [];
+    notes.push(f.name + " (this browser can't unpack archives, extract it first)"); return [];
   }
   try {
-    const buf = new Uint8Array(await f.arrayBuffer());
     let entries;
-    if (isZip) entries = await unzip(buf);
+    if (isZip) entries = await unzip(f, job);
     else {
-      const data = isGz ? await decompress(buf, 'gzip') : buf;
-      if (findMmdb(data) >= 0){ await importGeo(f); $('#busy').hidden = false; return []; } // location database without .mmdb in its name
-      entries = (isTar || n.endsWith('.tar.gz') || n.endsWith('.tgz') || looksLikeTar(data))
-        ? parseTar(data)
-        : [{name: f.name.replace(/\.gz$/i, ''), data}];
+      const blob = isGz ? await decompress(f, 'gzip', job) : f;
+      if (findMmdb(await bytesOf(blob.slice(-131072))) >= 0){ await importGeo(f); return []; } // location database without .mmdb in its name
+      entries = (isTar || n.endsWith('.tar.gz') || n.endsWith('.tgz') || await looksLikeTar(blob))
+        ? await parseTar(blob)
+        : [{name: f.name.replace(/\.gz$/i, ''), blob}];
     }
     const out = [];
     let skipped = 0;
     for (const e of entries){
-      if (e.err){ files.push(f.name + ' → ' + e.name + ' (' + e.err + ')'); continue; }
+      if (e.err){ notes.push(f.name + ' → ' + e.name + ' (' + e.err + ')'); continue; }
       if (!/\.(log|txt)$/i.test(e.name)){ skipped++; continue; }
-      out.push({name: f.name + ' → ' + e.name.split('/').pop(), text: td.decode(e.data)});
+      out.push({name: f.name + ' → ' + e.name.split('/').pop(), blob: e.blob});
     }
-    if (!out.length) files.push(f.name + ' (no .log/.txt entries' + (skipped ? ' — ' + skipped + ' other file' + (skipped>1?'s':'') + ' skipped' : '') + ')');
+    if (!out.length) notes.push(f.name + ' (no .log/.txt entries' + (skipped ? ', ' + plural(skipped, 'other file') + ' skipped' : '') + ')');
     return out;
   } catch (err){
-    files.push(f.name + " (couldn't unpack: " + err.message + ')');
+    if (err === CANCEL) throw err;
+    notes.push(f.name + " (couldn't unpack: " + err.message + ')');
     return [];
   }
 }
 
+/* ---------- opening files ---------- */
+// The busy screen. job.cancel turns true when Cancel is pressed; long work checks it between pieces.
+let job = null;
+function startJob(text, canCancel){
+  job = {cancel:false, show(text, more = '', part){
+    $('#busyText').textContent = text; $('#busyMore').textContent = more;
+    $('#busyBar').hidden = part === undefined; if (part !== undefined) $('#busyBar').value = part;
+  }};
+  job.show(text); $('#btnCancel').hidden = !canCancel;
+  $('#busy').hidden = false; $('#main').inert = $('#dropzone').inert = true;
+  if (canCancel) $('#btnCancel').focus();
+  return job;
+}
+function endJob(){ job = null; $('#busy').hidden = true; $('#main').inert = $('#dropzone').inert = false; }
+$('#btnCancel').onclick = () => { if (job) job.cancel = true; };
+const paint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 30))); // let the overlay show
+
+function showError(msg){
+  if ($('#main').classList.contains('active')){ toast(msg); return; }
+  let note = $('#dzNote');
+  if (!note){ note = document.createElement('p'); note.id = 'dzNote'; note.setAttribute('role','alert'); $('#dropzone').appendChild(note); }
+  note.textContent = msg;
+}
+function readError(e){
+  if (e === CANCEL) return;
+  showError(e.name === 'NotReadableError' ? 'The browser could not read the file. It may have changed, moved, or still be in use by IIS. Copy it somewhere else and open the copy.'
+    : 'Could not open the log: ' + e.message);
+}
+
+// Behind a proxy/CDN, c-ip is the proxy. Prefer the real-client header if it was logged.
+function preferRealIp(){
+  if (ipFieldPicked) return;
+  const pref = ['cf-connecting-ip','true-client-ip','x-forwarded-for','cs(x-forwarded-for)','x-real-ip'].find(f => fieldNames.has(f));
+  if (!pref) return;
+  ipField = pref;
+  $('#noticeText').textContent = 'Showing client IPs from the ' + pref + ' header. Visitors can fake it unless your proxy overwrites it.';
+  $('#notice').hidden = false;
+}
+
 async function loadFiles(list){
+  if (job) return;
   const geoFiles = list.filter(f => /\.mmdb(\.gz)?$/i.test(f.name));
   for (const f of geoFiles) await importGeo(f);
   list = list.filter(f => !geoFiles.includes(f));
   if (!list.length) return;
   if (isSample) closeFiles();
-  const busy = $('#busy');
-  $('#busyText').textContent = 'Parsing ' + list.length + (list.length > 1 ? ' files…' : ' file…');
-  busy.hidden = false;
-  $('#btnAdd').disabled = true; $('#btnBrowse').disabled = true;
-  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30))); // let the overlay paint
+  startJob('Opening ' + plural(list.length, 'file') + '…', true);
+  await paint();
   try {
-    for (const f of list){
-      for (const t of await extractTexts(f)){
-        const parsed = parseText(t.text, t.name);
-        if (parsed.length){ rows = rows.concat(parsed); files.push(t.name + ' (' + fmt(parsed.length) + ')'); }
-        else files.push(t.name + ' (no data rows — is it W3C format with a #Fields line?)');
+    const notes = [], added = [];
+    for (const f of list) added.push(...await toSources(f, notes, job));
+    const every = [...sources, ...added];
+    if (every.reduce((n, s) => n + s.blob.size, 0) > BIG_BYTES){
+      await openBig(every, job);
+      files.push(...notes);
+    } else {
+      let fresh = [];
+      for (const s of added){
+        const parsed = parseText(await s.blob.text(), s.name);
+        if (parsed.length){ fresh = fresh.concat(parsed); notes.push(s.name + ' (' + fmt(parsed.length) + ')'); }
+        else notes.push(s.name + ' (no data rows. Is it W3C format with a #Fields line?)');
       }
+      rows = rows.concat(fresh); sources = every; files.push(...notes);
+      const was = ipField; preferRealIp();
+      if (ipField !== was) rows.forEach(r => r.ip = fieldVal(r, ipField));
+      setLogTimes(); detectThreats(rows); addClientInfo(rows);
     }
-    // Behind a proxy/CDN, c-ip is the proxy. Prefer the real-client header if it was logged.
-    if (!ipFieldPicked){
-      const pref = ['cf-connecting-ip','true-client-ip','x-forwarded-for','cs(x-forwarded-for)','x-real-ip'].find(f => fieldNames.has(f));
-      if (pref && pref !== ipField){ ipField = pref; rows.forEach(r => r.ip = fieldVal(r, ipField)); }
-      if (pref){
-        $('#noticeText').textContent = 'Showing client IPs from the ' + pref + ' header. Visitors can fake it unless your proxy overwrites it.';
-        $('#notice').hidden = false;
-      }
+    if (rows.length || big || $('#main').classList.contains('active')) activate();
+    else if (files.length) showError(files[files.length - 1]);
+  } catch (e){ readError(e); }
+  finally { endJob(); }
+}
+
+/* ---------- large logs ---------- */
+// Above BIG_BYTES the rows no longer fit in a browser tab. One pass over the files builds totals for the whole log,
+// keeps the suspicious requests, and notes which times each piece covers. "Load matching requests" then reads
+// only the pieces it needs, and the result behaves like an ordinary log.
+let BIG_BYTES = 300e6, CHUNK = 4 << 20, KEYS_MAX = 200000, PART_MAX = 500000;
+const HITS_MAX = 100000, LOGIN_MAX = 1000000;
+let sources = [];              // [{name, blob}] for every open log
+let big = null;                // whole-log totals, or null for an ordinary log
+const whole = () => !!big && !big.part;
+
+// A substring keeps its entire parent text in memory. This makes a copy that doesn't.
+const detach = s => (' ' + s).slice(1);
+// Response times in steps of about 9%, so a p95 needs no list of every time
+const slotOf = ms => ms < 16 ? Math.max(0, ms) : 16 + Math.floor(Math.log2(ms / 16) * 8);
+const slotMs = i => i < 16 ? i : Math.round(16 * 2 ** ((i - 15.5) / 8));
+
+function tally(b, dim, key, r, alt){
+  const m = b[dim]; let a = m.get(key);
+  if (!a){
+    if (m.size >= KEYS_MAX){ // drop the rarest values to make room
+      b.pruned.add(dim);
+      for (let t = 1; m.size > KEYS_MAX / 2; t *= 2) for (const [k, x] of m) if (x.count <= t) m.delete(k);
     }
-    setLogTimes(); detectThreats(rows); addClientInfo(rows);
-    if (rows.length || $('#main').classList.contains('active')) activate();
-    else if (files.length){
-      let note = $('#dzNote');
-      if (!note){ note = document.createElement('p'); note.id = 'dzNote'; note.setAttribute('role','alert'); $('#dropzone').appendChild(note); }
-      note.textContent = files[files.length - 1];
-    }
-  } finally {
-    busy.hidden = true;
-    $('#btnAdd').disabled = false; $('#btnBrowse').disabled = false;
+    key = detach(key);
+    a = {key, count:0, c2:0, c3:0, c4:0, c5:0, c0:0, tt:0, hist:[], alts:new Map(), first:Infinity, last:0, min:0, minN:0, peak:0};
+    m.set(key, a);
+  }
+  a.count++; a['c' + r.cls]++; a.tt += r.tt;
+  const s = slotOf(r.tt); a.hist[s] = (a.hist[s] || 0) + 1;
+  if (r.ts){
+    if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts;
+    const min = Math.floor(r.ts / 60000);
+    if (min !== a.min){ a.min = min; a.minN = 0; }
+    if (++a.minN > a.peak) a.peak = a.minN;
+  }
+  if (alt){ // the few most common partners, without storing them all (Misra-Gries)
+    const n = a.alts.get(alt);
+    if (n) a.alts.set(alt, n + 1);
+    else if (a.alts.size < 8) a.alts.set(alt, 1);
+    else for (const [k, v] of a.alts) v === 1 ? a.alts.delete(k) : a.alts.set(k, v - 1);
+  }
+  return a;
+}
+// Same shape as aggregate()
+function bigAggs(dim){
+  return [...big[dim].values()].map(a => {
+    let top = '', topN = 0; for (const [k, n] of a.alts) if (n > topN){ top = k; topN = n; }
+    let left = Math.ceil(a.count * .95), p95 = 0;
+    for (let i = 0; i < a.hist.length; i++) if ((left -= a.hist[i] || 0) <= 0){ p95 = slotMs(i); break; }
+    return {...a, err:a.c4+a.c5, errPct:(a.c4+a.c5)/a.count*100, avgTt:Math.round(a.tt/a.count), p95, topAlt:top};
+  });
+}
+
+const newBig = () => ({n:0, lo:Infinity, hi:0, c4:0, c5:0, logins:0, uri:new Map(), ip:new Map(), ua:new Map(), browser:new Map(), os:new Map(),
+  mins:new Map(), errs:new Map(), login:new Map(), loginN:0, methods:new Set(), sites:new Map(), maps:new Map(), chunks:[], kept:[], keptN:{},
+  probers:new Set(), pruned:new Set(), capped:false, part:null});
+
+function countRow(b, r, line, at){
+  b.n++;
+  const min = r.ts && Math.floor(r.ts / 60000);
+  if (r.ts){
+    if (r.ts < b.lo) b.lo = r.ts; if (r.ts > b.hi) b.hi = r.ts;
+    let m = b.mins.get(min); if (!m) b.mins.set(min, m = {ts:min * 60000, ok:0, c4:0, c5:0});
+    m[r.cls === '4' ? 'c4' : r.cls === '5' ? 'c5' : 'ok']++;
+  }
+  if (r.cls === '4') b.c4++;
+  else if (r.cls === '5'){ b.c5++; if (r.ts){ const k = Math.floor(min / 5); b.errs.set(k, (b.errs.get(k) || 0) + 1); } }
+  const e = r.uri ? tally(b, 'uri', r.uri, r, r.ip && (b.ip.get(r.ip)?.key || detach(r.ip))) : null, path = e ? e.key : '';
+  const i = r.ip ? tally(b, 'ip', r.ip, r, path) : null;
+  let u = null;
+  if (r.ua){ u = tally(b, 'ua', r.ua, r, path); u.who ||= parseUa(u.key); }
+  tally(b, 'browser', u?.who.browser || 'Unknown', r, path); tally(b, 'os', u?.who.os || 'Unknown', r, path);
+  if (r.method && b.methods.size < 200 && !b.methods.has(r.method)) b.methods.add(detach(r.method));
+  if (r.site){ const n = b.sites.get(r.site); if (n) b.sites.set(r.site, n + 1); else if (b.sites.size < KEYS_MAX) b.sites.set(detach(r.site), 1); }
+  if (isLogin(r)){ // per minute and IP
+    b.logins++;
+    const t = min * 60000;
+    let m = b.login.get(t); if (!m) b.login.set(t, m = new Map());
+    const k = i && b.loginN < LOGIN_MAX ? i.key : '';
+    let x = m.get(k); if (!x){ m.set(k, x = {ts:t, ip:k, ok:0, fail:0}); b.loginN++; }
+    loginOk(r) ? x.ok++ : x.fail++;
+  }
+  // Requests the threat rules need. Files are read in time order, so a partial download only matters once its client has probed.
+  const kind = isNemesis(r) ? 'attack' : isOutputRead(r) ? 'read' : r.status === '206' ? (r.win32 === '998' ? 'leak' : b.probers.has(r.sip + ' ' + r.ip) && 'partial') : isShortName(r) && 'short';
+  if (!kind) return;
+  if (kind === 'short' && b.probers.size < KEYS_MAX) b.probers.add(detach(r.sip + ' ' + r.ip));
+  if ((b.keptN[kind] = (b.keptN[kind] || 0) + 1) > HITS_MAX){ b.capped = true; return; }
+  const copy = parseLine(detach(line), r.map, r.file); copy.ts = r.ts; copy.at = at; b.kept.push(copy);
+}
+
+// Log time to real time, reusing the zone offset within each quarter hour
+function clock(zone){
+  let q = NaN, off = 0;
+  return w => { if (!w) return 0; const k = Math.floor(w / 900000); if (k !== q){ q = k; off = w - wallToTs(zone, w); } return w - off; };
+}
+
+// Reads a log in pieces that end on a line break. cb(text, start, end) is called for each.
+async function eachChunk(blob, cb){
+  let size = CHUNK;
+  for (let at = 0; at < blob.size;){
+    const u = await bytesOf(blob.slice(at, at + size));
+    const last = at + u.length >= blob.size, len = last ? u.length : u.lastIndexOf(10) + 1;
+    if (!len){ if (size > 1e8) throw new Error('it has a line longer than 100 MB'); size *= 2; continue; }
+    size = CHUNK;
+    if (cb(td.decode(u.subarray(0, len)), at, at + len) === false) return;
+    at += len;
   }
 }
+
+const lengthOf = s => s < 10 ? 'a few seconds' : s < 90 ? 'about ' + Math.round(s / 10) * 10 + ' seconds' : 'about ' + plural(Math.round(s / 60), 'minute');
+function progress(job, text, done, total, t0){
+  if (job.cancel) throw CANCEL;
+  const s = (performance.now() - t0) / 1000;
+  job.show(text, `${fmt(Math.round(done / 1e6))} of ${fmt(Math.round(total / 1e6))} MB${s > 2 && done < total ? ', ' + lengthOf(s / done * (total - done)) + ' left' : ''}`, total ? done / total : 1);
+}
+
+// Reads every log once and switches to the whole-log view. Nothing changes if this is cancelled or fails.
+async function openBig(srcs, job){
+  const was = ipField, notice = $('#notice').hidden, b = newBig(), toTs = clock(logZone);
+  try {
+    for (const s of srcs){ // first lines: which fields are logged, and when the file starts
+      s.from = Infinity;
+      const head = td.decode(await bytesOf(s.blob.slice(0, 65536)));
+      eachLine(head.slice(0, head.lastIndexOf('\n') + 1), null, (line, map) => { if (s.from === Infinity) s.from = parseLine(line, map, '').wall || Infinity; });
+    }
+    srcs = [...srcs].sort((x, y) => x.from === y.from ? 0 : x.from - y.from);
+    preferRealIp();
+    const total = srcs.reduce((n, s) => n + s.blob.size, 0), t0 = performance.now();
+    let done = 0;
+    for (const s of srcs){
+      const before = b.n; let map = null;
+      await eachChunk(s.blob, (text, start, end) => {
+        const c = {s, start, end, map, lo:Infinity, hi:0}, no = b.chunks.push(c) - 1;
+        map = eachLine(text, map, (line, m, i) => {
+          const r = parseLine(line, m, s.name); r.ts = toTs(r.wall);
+          if (r.ts){ if (r.ts < c.lo) c.lo = r.ts; if (r.ts > c.hi) c.hi = r.ts; }
+          countRow(b, r, line, no * 8388608 + i);
+          if (!b.maps.has(m)) b.maps.set(m, {map:m});
+        });
+        done += end - start;
+        progress(job, `Reading the log: ${fmt(b.n)} requests`, done, total, t0);
+      });
+      s.count = b.n - before;
+    }
+    b.rate = total / (performance.now() - t0);
+    if (!b.n) throw new Error('no data rows found. Is it W3C format with a #Fields line?');
+  } catch (e){ ipField = was; $('#notice').hidden = notice; throw e; }
+  b.probers = null;
+  detectThreats(b.kept); addClientInfo(b.kept);
+  b.kept = b.kept.filter(r => r.hits); b.hitsAt = new Map(b.kept.map(r => [r.at, r.hits]));
+  big = b; sources = srcs; rows = b.kept; timeLo = timeHi = null; page = 0;
+  files = srcs.map(s => s.name + ' (' + fmt(s.count) + ')');
+}
+// A setting that the totals depend on has changed: read the log again, or put the setting back
+async function rescan(undo){
+  if (job) return;
+  if ($('#ipDlg').open) $('#ipDlg').close();
+  const j = startJob('Reading the log again…', true);
+  try { await openBig(sources, j); activate(); }
+  catch (e){ undo(); render(); readError(e); }
+  finally { endJob(); }
+}
+
+const inRange = c => timeLo === null || (c.hi >= timeLo && c.lo <= timeHi);
+const partBytes = () => big.chunks.reduce((n, c) => n + (inRange(c) ? c.end - c.start : 0), 0);
+const threatOnly = () => quick.has('threat') || !!drillRule;   // these are all in memory already
+async function loadPart(){
+  if (job) return;
+  const label = activeFilters().map(f => f.label + ': ' + f.val).join(', '), toTs = clock(logZone), out = [], who = new Map();
+  const todo = big.chunks.filter(inRange), total = partBytes(), must = [drillIp, drillUri].filter(Boolean);
+  const j = startJob('Loading matching requests…', true), t0 = performance.now();
+  let done = 0, full = false;
+  try {
+    for (const c of todo){
+      const text = td.decode(await bytesOf(c.s.blob.slice(c.start, c.end))), no = big.chunks.indexOf(c);
+      if (must.every(x => text.includes(x))) eachLine(text, c.map, (line, map, i) => {
+        if (full || !must.every(x => line.includes(x))) return;
+        let r = parseLine(line, map, c.s.name); r.ts = toTs(r.wall);
+        if (timeLo !== null && !(r.ts >= timeLo && r.ts <= timeHi)) return;
+        const set = x => { let w = who.get(x.ua); if (!w){ if (who.size > KEYS_MAX) who.clear(); who.set(detach(x.ua), w = parseUa(x.ua)); } x.browser = w.browser || 'Unknown'; x.os = w.os || 'Unknown'; };
+        set(r);
+        if (!baseMatch(r)) return;
+        if (out.length >= PART_MAX){ full = true; return; }
+        const ts = r.ts; r = parseLine(detach(line), map, c.s.name); r.ts = ts; set(r);
+        r.hits = big.hitsAt.get(no * 8388608 + i);
+        out.push(r);
+      });
+      done += c.end - c.start;
+      progress(j, `Loading matching requests: ${fmt(out.length)} found`, done, total, t0);
+      if (full) break;
+    }
+    if (!out.length){ toast('No requests match these filters.'); return; }
+    big.part = {label, full};
+    activeFilters().forEach(f => f.clear());
+    rows = out; page = 0; tab = 'requests';
+    activate();
+  } catch (e){ readError(e); }
+  finally { endJob(); }
+}
+function leavePart(){
+  activeFilters().forEach(f => f.clear());
+  big.part = null; rows = big.kept; page = 0;
+  activate();
+}
+function renderBigBar(){
+  const bar = $('#bigBar'); bar.hidden = !big; if (!big) return;
+  const set = (text, btn, fn) => {
+    bar.innerHTML = `<span>${esc(text)}</span>${btn ? `<button class="btn">${btn}</button>` : ''}`;
+    if (btn) bar.querySelector('button').onclick = fn;
+  };
+  if (big.part) set(`Showing ${fmt(rows.length)} requests loaded from the log (${big.part.label}).` +
+    (big.part.full ? ` There are more: loading stops at ${fmt(PART_MAX)}. Go back and pick a shorter time range or add a filter.` : ''), 'Back to whole log', leavePart);
+  else if (threatOnly()) set('Showing suspicious requests from the whole log.' + (big.capped ? ` Only the first ${fmt(HITS_MAX)} of each kind are kept.` : ''));
+  else if (activeFilters().length) set(`Totals still cover the whole log. Load the matching requests to see them. This can take ${lengthOf(partBytes() / big.rate / 1000)}.`, 'Load matching requests', loadPart);
+  else set('This log is too large to list every request at once, so these are totals for the whole log. To see requests, pick a time range or a filter.' +
+    (big.capped ? ` There were too many suspicious requests to keep, so only the first ${fmt(HITS_MAX)} of each kind are counted.` : ''));
+}
+/* ---------- end large logs ---------- */
 
 /* ---------- local IP data: DB-IP city database + blacklists (lookups never leave this machine) ---------- */
 // X-Forwarded-For may hold "client,+proxy" or "1.2.3.4:port"; use the first address only.
@@ -781,7 +1056,7 @@ const GEO_BATCH = 100, GEO_MAX = 2000, GEO_DAYS = 30;
 // Public IPs in the current view without a saved location, busiest first. Anything that isn't a real address is never sent.
 function pendingIps(){
   const m = new Map();
-  for (const r of filtered()){ const ip = normIp(r.ip); if (ip) m.set(ip, (m.get(ip) || 0) + 1); }
+  for (const [raw, n] of whole() ? [...big.ip.values()].map(a => [a.key, a.count]) : filtered().map(r => [r.ip, 1])){ const ip = normIp(raw); if (ip) m.set(ip, (m.get(ip) || 0) + n); }
   return [...m].filter(([ip]) => !online.has(ip) && isPublicIp(ip) && (v4num(ip) !== null || v6bytes(ip)))
     .sort((a, b) => b[1] - a[1]).map(([ip]) => ip);
 }
@@ -804,16 +1079,16 @@ async function lookupOnline(){
   } catch (e){ err = e.message; }
   await idb.set('online', online);
   geo.clear();
-  if (rows.length) render();
+  if (rows.length || big) render();
   updateIpDataUi();
   $('#onlineStat').textContent = err ? `Found ${fmt(done)} of ${fmt(todo.length)} locations, then the lookup stopped: ${err}.` : `Found a location for ${fmt(done)} of ${plural(todo.length, 'IP')}.`;
 }
 function updateOnlineUi(){
-  const n = rows.length ? pendingIps().length : 0, btn = $('#btnOnline');
+  const n = rows.length || big ? pendingIps().length : 0, btn = $('#btnOnline');
   btn.disabled = !n;
   btn.textContent = n ? `Look up ${n > GEO_MAX ? 'the busiest ' + fmt(GEO_MAX) + ' of ' : ''}${plural(n, 'IP')} online` : 'Look up IPs online';
   $('#btnForget').hidden = !online.size;
-  $('#onlineStat').textContent = !rows.length ? 'Open a log file first.' : geoDb ? 'The offline file is loaded and is used first.'
+  $('#onlineStat').textContent = !rows.length && !big ? 'Open a log file first.' : geoDb ? 'The offline file is loaded and is used first.'
     : online.size ? `${plural(online.size, 'location')} saved in this browser for up to ${GEO_DAYS} days.` : n ? '' : 'No public IPs in the current view.';
 }
 
@@ -841,13 +1116,14 @@ async function loadGeoBlob(blob, name){
   geoDb = new Mmdb(buf); geoName = name; geo.clear();
 }
 async function importGeo(file){
-  $('#busyText').textContent = 'Loading location database…'; $('#busy').hidden = false;
-  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 30)));
+  const own = !job; // false when a log is being opened at the same time
+  if (own) startJob('Loading location database…'); else job.show('Loading location database…');
+  await paint();
   try {
     await loadGeoBlob(file, file.name);
     await idb.set('geo', {blob:file, name:file.name});
   } catch (e){ toast('Could not load ' + file.name + ': ' + e.message); }
-  finally { $('#busy').hidden = true; updateIpDataUi(); if (rows.length) render(); }
+  finally { if (own) endJob(); updateIpDataUi(); if (rows.length || big) render(); }
 }
 async function updateBlacklists(){
   const btn = $('#btnBl'); btn.disabled = true; btn.textContent = 'Downloading…';
@@ -861,7 +1137,7 @@ async function updateBlacklists(){
     } catch (e){ errs.push(L.name + ': ' + e.message); }
   }
   geo.clear(); btn.disabled = false; btn.textContent = 'Update blacklists';
-  updateIpDataUi(); if (rows.length) render();
+  updateIpDataUi(); if (rows.length || big) render();
   if (errs.length){ $('#blStat').textContent += ' Failed: ' + errs.join('; ') + '.'; toast('Some blacklists failed to download.'); }
 }
 
@@ -888,7 +1164,7 @@ function updateIpDataUi(){
   for (const [ip, o] of (await idb.get('online')) || []) if (Date.now() - o.at < GEO_DAYS * 86400000) online.set(ip, o);
   geo.clear();
   for (const L of LISTS){ const s = await idb.get('list:' + L.id); if (s) parseList(L, s.text, s.date); }
-  updateIpDataUi(); if (rows.length) render();
+  updateIpDataUi(); if (rows.length || big) render();
 })();
 
 /* ---------- threat detection ---------- */
@@ -937,7 +1213,10 @@ function inOrder(s, pats){
   return true;
 }
 const VB_WRAPPER = /shared\s+sub\s+new\b|sub\s+r\(__ctrl\)|#(?:const|if)\s+p\s*=/i;
+// Without one of these in the raw URL none of the checks below can match
+const NEM_HINT = /%|\.\.|aspnet_webadmin|sub|#/i;
 function isNemesis(r){
+  if (!NEM_HINT.test(r.uri) && !NEM_HINT.test(r.qs)) return false;
   const stem = decodeUrl(r.uri), url = r.qs ? stem + '?' + decodeUrl(r.qs) : stem;
   if (/aspnet_webadmin/i.test(url) && (/winsxs/i.test(url) || url.includes('...'))) return true;
   if (VB_WRAPPER.test(stem)) return true;
@@ -1090,11 +1369,11 @@ function activate(){
   $('#dropzone').style.display = 'none';
   $('#main').classList.add('active');
   // method dropdown
-  const methods = [...new Set(rows.map(r=>r.method).filter(Boolean))].sort();
+  const methods = [...(whole() ? big.methods : new Set(rows.map(r=>r.method).filter(Boolean)))].sort();
   $('#methodSel').innerHTML = '<option value="">All methods</option>' +
     methods.map(m=>`<option${m===method?' selected':''}>${esc(m)}</option>`).join('');
   // site dropdown — first path segment, e.g. /u5melbourne3; only segments with 20+ hits to skip probe noise
-  const sc = new Map(); for (const r of rows) if (r.site) sc.set(r.site, (sc.get(r.site)||0) + 1);
+  const sc = new Map(whole() ? big.sites : []); if (!whole()) for (const r of rows) if (r.site) sc.set(r.site, (sc.get(r.site)||0) + 1);
   $('#siteSel').innerHTML = '<option value="">All sites</option>' + [...sc].filter(([s,n]) => n >= 20 || s === site)
     .sort((a,b) => b[1]-a[1]).map(([s,n]) => `<option value="${esc(s)}"${s===site?' selected':''}>/${esc(s)} (${fmt(n)})</option>`).join('');
   $('#ipFieldBox').hidden = !fieldNames.size;
@@ -1107,7 +1386,9 @@ function activate(){
 function fillCountries(){
   const sel = $('#countrySel'); sel.hidden = !locOn();
   if (!locOn()){ country = ''; return; }
-  const cc = new Map(); for (const r of rows) if (r.ip && (!site || r.site === site)){ const c = geoOf(r.ip).country; cc.set(c, (cc.get(c)||0) + 1); }
+  const cc = new Map();
+  if (whole()) for (const a of big.ip.values()){ const c = geoOf(a.key).country; cc.set(c, (cc.get(c)||0) + a.count); }
+  else for (const r of rows) if (r.ip && (!site || r.site === site)){ const c = geoOf(r.ip).country; cc.set(c, (cc.get(c)||0) + 1); }
   if (country && !cc.has(country)) cc.set(country, 0); // keep the active choice visible
   sel.innerHTML = '<option value="">All countries</option>' + [...cc].sort((a,b) => b[1]-a[1])
     .map(([c,n]) => `<option value="${esc(c)}"${c===country?' selected':''}>${esc(c)} (${fmt(n)})</option>`).join('');
@@ -1115,26 +1396,30 @@ function fillCountries(){
 
 function render(){
   fillCountries();
-  const list = filtered(), uniq = k => new Set(list.map(r => r[k]).filter(Boolean)).size;
-  const nIp = uniq('ip'), nUa = uniq('ua');
-  renderCards(list, nIp, nUa);
+  // In the whole-log view, totals come from the first read and filters wait until requests are loaded
+  const W = whole(), list = W && tab !== 'requests' ? rows : filtered();
+  const uniq = k => W ? big[k].size : new Set(list.map(r => r[k]).filter(Boolean)).size;
+  const more = k => W && big.pruned.has(k) ? '+' : '', nIp = uniq('ip');
+  renderBigBar();
+  renderCards(list, fmt(nIp) + more('ip'));
   renderDrill();
   syncControls();
   renderTimeline();
-  $('#nReq').textContent = fmt(list.length);
-  $('#nIp').textContent = fmt(nIp);
-  $('#nUa').textContent = fmt(nUa);
-  $('#nEp').textContent = fmt(uniq('uri'));
-  $('#nLog').textContent = fmt(list.filter(isLogin).length);
-  $('#nThr').textContent = fmt(list.filter(r => r.hits).length);
+  $('#nReq').textContent = fmt(W ? big.n : list.length);
+  $('#nIp').textContent = fmt(nIp) + more('ip');
+  $('#nUa').textContent = fmt(uniq('ua')) + more('ua');
+  $('#nEp').textContent = fmt(uniq('uri')) + more('uri');
+  $('#nLog').textContent = fmt(W ? big.logins : list.filter(isLogin).length);
+  $('#nThr').textContent = fmt(W ? rows.length : list.filter(r => r.hits).length);
+  const aggs = (k, alt) => W ? bigAggs(k) : aggregate(list, r => r[k], alt);
   actions = [];
   if (tab === 'overview') renderOverview(list);
   else if (tab === 'threats') renderThreats(list);
   else if (tab === 'requests') renderRequests(list);
   else if (tab === 'logins') renderLogins(list);
-  else if (tab === 'ips') renderAgg(aggregate(list, r=>r.ip), 'IP address', 'ip', 'Top path');
-  else if (tab === 'uas') renderAgg(aggregate(list, r=>r[uaView]), {ua:'User agent', browser:'Browser', os:'Operating system'}[uaView], uaView, 'Top path');
-  else renderAgg(aggregate(list, r=>r.uri, r=>r.ip), 'Endpoint', 'uri', 'Top client IP');
+  else if (tab === 'ips') renderAgg(aggs('ip'), 'IP address', 'ip', 'Top path');
+  else if (tab === 'uas') renderAgg(aggs(uaView), {ua:'User agent', browser:'Browser', os:'Operating system'}[uaView], uaView, 'Top path');
+  else renderAgg(aggs('uri', r=>r.ip), 'Endpoint', 'uri', 'Top client IP');
   fitPanel();
 }
 const toPanel = () => { const p = $('#panel'); if (p.getBoundingClientRect().top < 0) p.scrollIntoView(); };
@@ -1160,16 +1445,17 @@ function syncControls(){
   const n = activeFilters().length; $('#btnFilters').textContent = n ? `Filters (${n})` : 'Filters';
 }
 
-function renderCards(list, uIp, uUa){
-  let lo = Infinity, hi = 0, c4 = 0, c5 = 0, bad = 0;
-  for (const r of list){
+function renderCards(list, uIp){
+  const W = whole(), n = W ? big.n : list.length, all = W ? big.n : rows.length;
+  let {lo, hi, c4, c5} = W ? big : {lo:Infinity, hi:0, c4:0, c5:0}, bad = W ? rows.length : 0;
+  if (!W) for (const r of list){
     if (r.ts){ if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts; }
     if (r.cls === '4') c4++; else if (r.cls === '5') c5++;
     if (r.hits) bad++;
   }
-  const pct = n => list.length ? ` (${(n / list.length * 100).toFixed(1)}%)` : '';
-  $('#cards').innerHTML = `<span><b>${fmt(list.length)}</b>${list.length === rows.length ? 'requests' : 'of ' + fmt(rows.length) + ' requests'}</span>
-    <span><b>${fmt(uIp)}</b>client IPs</span>
+  const pct = x => n ? ` (${(x / n * 100).toFixed(1)}%)` : '';
+  $('#cards').innerHTML = `<span><b>${fmt(n)}</b>${n === all ? 'requests' : 'of ' + fmt(all) + ' requests'}</span>
+    <span><b>${uIp}</b>client IPs</span>
     <span><i class="dot c4"></i><b>${fmt(c4)}</b>client errors, 4xx${pct(c4)}</span>
     <span><i class="dot c5"></i><b>${fmt(c5)}</b>server errors, 5xx${pct(c5)}</span>
     <span><b>${fmt(bad)}</b>suspicious</span>
@@ -1213,15 +1499,15 @@ function overviewItems(list){
     out.push({sev:R.sev, title:R.name, text:`${plural(hit.length, 'request')} from ${plural(new Set(hit.map(r => r.ip)).size, 'IP')}${R.cve ? ', ' + R.cve : ''}`, go:'See what to do', act:act(() => setTab('threats'))});
   }
   // password guessing
-  const tries = new Map();
-  for (const r of list) if (r.ip && isLogin(r)){ let a = tries.get(r.ip); if (!a) tries.set(r.ip, a = {ip:r.ip, ok:0, fail:0}); loginOk(r) ? a.ok++ : a.fail++; }
+  const tries = new Map(), inAll = whole();
+  for (const x of loginEvents(list)) if (x.ip){ let a = tries.get(x.ip); if (!a) tries.set(x.ip, a = {ip:x.ip, ok:0, fail:0}); a.ok += x.ok; a.fail += x.fail; }
   const guess = [...tries.values()].filter(a => a.fail >= 10 && a.fail / (a.fail + a.ok) >= .8).sort((x, y) => y.fail - x.fail);
   for (const a of guess.slice(0, 3)) out.push({sev:a.ok ? 'high' : 'medium', title:'Possible password guessing from ' + a.ip,
     text:`${plural(a.fail, 'failed login')}${a.ok ? ' and ' + fmt(a.ok) + ' that succeeded' : ', none succeeded'}`, go:'Show logins', act:act(() => { drillIp = a.ip; quick.add('login'); setTab('requests'); })});
   if (guess.length > 3) out.push({sev:'medium', title:`${plural(guess.length - 3, 'more IP')} with many failed logins`, text:'Sorted by failures in the Logins tab', go:'Open Logins', act:act(() => { loginView = 'ip'; setTab('logins'); })});
   // server error spike: busiest 5 minutes against the average
-  const W = 300000, b = new Map(); let lo = Infinity, hi = 0, n5 = 0;
-  for (const r of list) if (r.ts){
+  const W = 300000, b = inAll ? big.errs : new Map(); let lo = inAll ? big.lo : Infinity, hi = inAll ? big.hi : 0, n5 = inAll ? big.c5 : 0;
+  if (!inAll) for (const r of list) if (r.ts){
     if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts;
     if (r.cls === '5'){ const k = Math.floor(r.ts / W); b.set(k, (b.get(k) || 0) + 1); n5++; }
   }
@@ -1229,28 +1515,28 @@ function overviewItems(list){
   if (top[1] >= 20 && top[1] >= avg * 4) out.push({sev:'medium', title:'Server errors spiked at ' + fShort(top[0] * W) + ' ' + tzLabel(),
     text:`${fmt(top[1])} errors (5xx) in 5 minutes, against an average of ${avg < 10 ? avg.toFixed(1) : fmt(Math.round(avg))}`, go:'Show errors', act:act(() => { timeLo = top[0] * W; timeHi = timeLo + W - 1; classes = new Set(['5']); setTab('requests'); })});
   // slow endpoints
-  if (list.some(r => r.tt >= SLOW)) for (const a of aggregate(list, r => r.uri).filter(a => a.count >= 20 && a.p95 >= SLOW).sort((x, y) => y.p95 - x.p95).slice(0, 3))
+  if (inAll || list.some(r => r.tt >= SLOW)) for (const a of (inAll ? bigAggs('uri') : aggregate(list, r => r.uri)).filter(a => a.count >= 20 && a.p95 >= SLOW).sort((x, y) => y.p95 - x.p95).slice(0, 3))
     out.push({sev:'low', title:'Slow endpoint: ' + a.key, text:`The slowest 5% of ${fmt(a.count)} requests took ${(a.p95 / 1000).toFixed(1)} s or more`, go:'Show requests', act:act(() => { drillUri = a.key; sort.requests = {key:'tt', dir:-1}; setTab('requests'); })});
   // blacklisted clients
   if (lists.size){
-    const bad = [...new Set(list.map(r => r.ip))].filter(ip => ip && geoOf(ip).listed.length);
+    const bad = [...(inAll ? big.ip.keys() : new Set(list.map(r => r.ip)))].filter(ip => ip && geoOf(ip).listed.length);
     if (bad.length) out.push({sev:'medium', title:`${plural(bad.length, 'client IP')} on public blacklists`, text:bad.slice(0, 3).join(', ') + (bad.length > 3 ? '…' : ''), go:'Show IPs', act:act(() => { sort.ips = {key:'repN', dir:-1}; setTab('ips'); })});
   }
   return out.sort((x, y) => SEV[y.sev] - SEV[x.sev]);
 }
 function renderOverview(list){
   const items = overviewItems(list), bad = list.filter(r => r.hits).sort((a, b) => SEV[topRule(b).sev] - SEV[topRule(a).sev] || a.ts - b.ts);
-  $('#panel').innerHTML = `<div class="ov"><h2>${!list.length ? 'No requests match the current filters' : items.length ? 'What needs attention' : 'Nothing stood out'}</h2>
+  $('#panel').innerHTML = `<div class="ov"><h2>${!list.length && !whole() ? 'No requests match the current filters' : items.length ? 'What needs attention' : 'Nothing stood out'}</h2>
     ${items.length ? '<ul class="card">' + items.map(x => `<li><button class="item" data-act="${x.act}">${sevTag(x.sev)}<span class="body"><b>${esc(x.title)}</b><span>${esc(x.text)}</span></span><span class="go">${x.go}</span></button></li>`).join('') + '</ul>' : ''}
     ${bad.length ? `<h2>Suspicious requests</h2><div class="card"><table><thead><tr>${['Time ('+tzLabel()+')','Client IP','Method','URL','Status','Took (ms)','Browser','OS'].map(x => `<th scope="col"${x === 'Took (ms)' ? ' class="num"' : ''}>${x}</th>`).join('')}</tr></thead><tbody>${requestRows(bad.slice(0, 5))}</tbody></table></div>
       ${bad.length > 5 ? `<p><button class="link" style="text-decoration-color:currentColor" data-act="${act(() => { quick.add('threat'); setTab('requests'); })}">Show all ${fmt(bad.length)} suspicious requests</button></p>` : ''}` : ''}
     <p class="muted">Checks for NemesIIS and IIS2Bleed attack patterns, repeated failed logins, server error spikes and slow endpoints${lists.size ? ', and blacklisted IPs' : ''}. An empty result does not prove a server is safe.${lists.size ? '' : ' <button class="link" data-settings>Turn on blacklist checks</button>'}</p></div>`;
-  $('#foot').textContent = activeFilters().length ? 'Based on the filtered requests only.' : '';
+  $('#foot').textContent = activeFilters().length && !whole() ? 'Based on the filtered requests only.' : '';
 }
 
 /* ---------- threats ---------- */
 function renderThreats(list){
-  const gaps = missingFields(rows), t = ts => ts && ts !== Infinity ? fShort(ts, 1) : '—';
+  const gaps = missingFields(whole() ? [...big.maps.values()] : rows), t = ts => ts && ts !== Infinity ? fShort(ts, 1) : '—';
   let h = `<div class="ov"><h2>${list.some(r => r.hits) ? 'Attack patterns found' : 'No known attack patterns found'}</h2>`;
   if (gaps.length) h += `<p class="notice"><span>Some files don't log ${esc(gaps.join(', '))}, so part of these checks can't run on them. Turn these fields on in IIS logging to get full coverage.</span></p>`;
   for (const [id, R] of Object.entries(RULES)){
@@ -1272,7 +1558,7 @@ function renderThreats(list){
   }
   h += '<p class="muted">These checks look for known patterns of NemesIIS and IIS2Bleed only. A match shows an attempt, not proof that it worked, and no match does not prove a server is safe. If a proxy sits in front of IIS, check its logs too.</p></div>';
   $('#panel').innerHTML = h;
-  $('#foot').textContent = activeFilters().length ? 'Based on the filtered requests only.' : '';
+  $('#foot').textContent = activeFilters().length && !whole() ? 'Based on the filtered requests only.' : '';
 }
 
 /* ---------- timeline ---------- */
@@ -1280,19 +1566,20 @@ let tlMarks = [];
 let tlMeta = null; // {lo, hi, w} for x<->time mapping
 function renderTimeline(){
   const el = $('#timeline');
-  const list = filteredNoTime().filter(r => r.ts);
-  let lo = Infinity, hi = 0;
-  for (const r of list){ if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts; }
+  const inAll = whole(), list = inAll ? [...big.mins.values()] : filteredNoTime().filter(r => r.ts);
+  let lo = inAll ? big.lo : Infinity, hi = inAll ? big.hi : 0;
+  if (!inAll) for (const r of list){ if (r.ts < lo) lo = r.ts; if (r.ts > hi) hi = r.ts; }
   // time pickers follow the window, but never overwrite the one being typed in
   const stamp = ts => fDate(ts) + 'T' + fTime(ts), put = (s, v) => { if (document.activeElement !== $(s)) $(s).value = v; };
   put('#tFrom', timeLo !== null ? stamp(timeLo) : hi ? stamp(lo) : ''); put('#tTo', timeHi !== null ? stamp(timeHi) : hi ? stamp(hi) : '');
   $('#btnWhole').disabled = timeLo === null;
-  if (list.length < 2 || hi <= lo){ el.innerHTML = ''; tlMeta = null; return; }
+  if ((list.length < 2 && !inAll) || hi <= lo){ el.innerHTML = ''; tlMeta = null; return; }
   const W = Math.max(280, el.clientWidth || 1000), H = W < 560 ? 70 : 100, N = Math.min(160, Math.max(40, Math.floor(W / 11)));
   const bw = W / N, span = hi - lo;
   const buckets = Array.from({length: N}, () => ({ok:0, c4:0, c5:0, n:0}));
   for (const r of list){
-    const b = buckets[Math.min(N-1, Math.floor((r.ts - lo) / span * N))];
+    const b = buckets[Math.max(0, Math.min(N-1, Math.floor((r.ts - lo) / span * N)))];
+    if (inAll){ b.ok += r.ok; b.c4 += r.c4; b.c5 += r.c5; b.n += r.ok + r.c4 + r.c5; continue; }
     b[r.cls === '4' ? 'c4' : r.cls === '5' ? 'c5' : 'ok']++; b.n++;
   }
   const max = maxOf(buckets.map(b => b.n)) || 1;
@@ -1313,7 +1600,7 @@ function renderTimeline(){
   }
   // attack markers: nearby findings share one, so labels never overlap
   const marks = [];
-  for (const r of list.filter(r => r.hits).sort((a, b) => a.ts - b.ts)){
+  for (const r of (inAll ? rows : list).filter(r => r.hits && r.ts).sort((a, b) => a.ts - b.ts)){
     const x = t2x(r.ts), s = topRule(r).sev; let m = marks[marks.length - 1];
     if (!m || x - m.x > 60) marks.push(m = {x, from:r.ts, to:r.ts, n:0, sev:s, names:new Set()});
     m.to = r.ts; m.n++; m.names.add(topRule(r).name); if (SEV[s] > SEV[m.sev]) m.sev = s;
@@ -1325,7 +1612,7 @@ function renderTimeline(){
     <rect id="tlDrag" x="0" y="0" width="0" height="${H}" fill="rgba(255,255,255,.14)" stroke="var(--bright)" visibility="hidden"/>
   </svg>
   ${marks.length ? '<div class="marks">' + marks.map((m, i) => { const t = [...m.names].join(', ') + ': ' + plural(m.n, 'request') + ' at ' + fShort(m.from);
-    return `<button class="${m.sev}" data-mark="${i}" style="left:${Math.min(W - 28, Math.max(28, m.x)).toFixed(1)}px" title="${esc(t)}" aria-label="${esc(t)}"><i>▲</i>${fTime(m.from).slice(0, 5)}</button>`; }).join('') + '</div>' : ''}
+    return `<button class="${m.sev}" data-mark="${i}" style="left:${Math.min(W - 28, Math.max(28, m.x)).toFixed(1)}px" title="${esc(t)}" aria-label="${esc(t)}"><i>▲</i>${day ? fTime(m.from).slice(0, 5) : fDate(m.from).slice(5)}</button>`; }).join('') + '</div>' : ''}
   <div class="axis"><span>${fA(lo)}</span><span class="hint">Drag across the chart to pick a time range</span><span>${fA(hi)}</span></div>`;
   tlMeta = { lo, hi, span, W };
   attachTimelineDrag(el.querySelector('svg'));
@@ -1408,9 +1695,9 @@ function renderRequests(list){
     th('URL','uri',s)+th('Status','status',s)+th('Took (ms)','tt',s,true)+th('Browser','browser',s)+th('OS','os',s)
   }</tr></thead><tbody>` + requestRows(slice);
   h += '</tbody></table>';
-  if (!total) h = '<div class="empty">No requests match the current filters.</div>';
+  if (!total) h = `<div class="empty">${whole() && !threatOnly() ? activeFilters().length ? 'Press "Load matching requests" above to list them here.' : 'Pick a time range or a filter, then load the matching requests.' : 'No requests match the current filters.'}</div>`;
   $('#panel').innerHTML = h;
-  $('#foot').innerHTML = total ? `Showing ${fmt(page*PAGE+1)}–${fmt(Math.min(total,(page+1)*PAGE))} of ${fmt(total)}. Click a row for full details.
+  $('#foot').innerHTML = total ? `Showing ${fmt(page*PAGE+1)}–${fmt(Math.min(total,(page+1)*PAGE))} of ${fmt(total)}${whole() ? ' suspicious requests' : ''}. Click a row for full details.
     <span class="spacer"></span>
     <span class="pager">
       <button class="btn" id="pgPrev" ${page===0?'disabled':''}>‹ Prev</button>
@@ -1484,12 +1771,15 @@ function renderAgg(list, label, kind, altLabel){
   if (!list.length) h = '<div class="empty">Nothing matches the current filters.</div>';
   $('#panel').innerHTML = h;
   const noun = {ip:'IPs', ua:'user agents', browser:'browser versions', os:'operating systems', uri:'endpoints'}[kind];
-  $('#foot').innerHTML = `${fmt(list.length)} unique ${noun}${list.length>1000?' (showing top 1,000 by current sort)':''}. Click one to see its requests.`;
+  $('#foot').innerHTML = `${fmt(list.length)} unique ${noun}${list.length>1000?' (showing top 1,000 by current sort)':''}. Click one to see its requests.${whole() ? ' Peaks, p95 times and the last column are close estimates.' + (big.pruned.has(kind) ? ' Values seen only a few times may be left out.' : '') : ''}`;
 }
 
 /* ---------- logins (brute force / lockout triage) ---------- */
+// Login attempts as {ts, ip, ok, fail}: one per request, or one per minute and IP for the whole-log view
+const loginEvents = list => whole() ? [...big.login.values()].flatMap(m => [...m.values()])
+  : list.filter(isLogin).map(r => { const ok = loginOk(r) ? 1 : 0; return {ts:r.ts, ip:r.ip, ok, fail:1 - ok}; });
 function renderLogins(all){
-  const list = all.filter(isLogin);
+  const list = loginEvents(all);
   const byTime = loginView === 'time', bms = loginBucket * 60000;
   const m = new Map();
   for (const r of list){
@@ -1497,11 +1787,11 @@ function renderLogins(all){
     if (k === null || k === '') continue;
     let a = m.get(k);
     if (!a){ a = {key:k, attempts:0, fail:0, ok:0, ips:new Set(), first:Infinity, last:0, mins:new Map()}; m.set(k, a); }
-    a.attempts++; loginOk(r) ? a.ok++ : a.fail++;
+    a.attempts += r.ok + r.fail; a.ok += r.ok; a.fail += r.fail;
     a.ips.add(r.ip);
     if (r.ts){
       if (r.ts < a.first) a.first = r.ts; if (r.ts > a.last) a.last = r.ts;
-      const mk = Math.floor(r.ts / 60000); a.mins.set(mk, (a.mins.get(mk) || 0) + 1);
+      const mk = Math.floor(r.ts / 60000); a.mins.set(mk, (a.mins.get(mk) || 0) + r.ok + r.fail);
     }
   }
   const showGeo = !byTime && ipDataOn();
@@ -1542,9 +1832,9 @@ function renderLogins(all){
     h += '</tbody></table>';
   }
   $('#panel').innerHTML = h;
-  const fails = list.filter(r => !loginOk(r)).length;
-  $('#foot').innerHTML = `${fmt(list.length)} login attempts, ${fmt(fails)} failed (${list.length ? (fails/list.length*100).toFixed(1) : 0}%), ` +
-    `${fmt(new Set(list.map(r => r.ip)).size)} IPs. ${byTime ? 'Click a time to list its IPs.' : 'Click an IP to see its requests.'}`;
+  let fails = 0, n = 0; for (const x of list){ fails += x.fail; n += x.ok + x.fail; }
+  $('#foot').innerHTML = `${fmt(n)} login attempts, ${fmt(fails)} failed (${n ? (fails/n*100).toFixed(1) : 0}%), ` +
+    `${fmt(new Set(list.map(r => r.ip)).size)} IPs. ${byTime ? 'Click a time to list its IPs.' : 'Click an IP to see its requests.'}${whole() && big.loginN >= LOGIN_MAX ? ' There were too many to link every attempt to its IP.' : ''}`;
 }
 
 /* ---------- CSV export ---------- */
@@ -1562,6 +1852,7 @@ function exportCsv(){
   a.href = URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
   a.download = 'iis-filtered-' + new Date().toISOString().slice(0,19).replace(/[:T]/g,'-') + '.csv';
   a.click(); URL.revokeObjectURL(a.href);
+  if (whole()) toast('Exported the suspicious requests only. Load part of the log to export its requests.');
 }
 
 /* ---------- sample data ---------- */
@@ -1607,7 +1898,7 @@ $('#btnGeoFile').onclick = () => $('#geoInput').click();
 $('#geoInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importGeo(f); };
 function closeFiles(){
   activeFilters().forEach(f => f.clear());
-  rows=[]; files=[]; fieldNames=new Set(); page=0; tab='overview'; isSample=false;
+  rows=[]; files=[]; sources=[]; big=null; fieldNames=new Set(); page=0; tab='overview'; isSample=false;
   ipField='c-ip'; ipFieldPicked=false; $('#notice').hidden = true; $('#ipFieldBox').hidden = true;
   $('#main').classList.remove('active'); $('#dzNote')?.remove();
   $('#dropzone').style.display='block'; logZone = 'UTC'; $('#zLog').value = 'UTC';
@@ -1615,6 +1906,12 @@ function closeFiles(){
 $('#btnClear').onclick = closeFiles;
 const openSettings = () => { updateIpDataUi(); $('#ipDlg').showModal(); };
 function setIpField(f){
+  if (big){
+    const was = [ipField, ipFieldPicked];
+    ipField = f; ipFieldPicked = true; drillIp = null; $('#notice').hidden = true;
+    rescan(() => { [ipField, ipFieldPicked] = was; $('#ipSel').value = ipField; });
+    return;
+  }
   ipField = f; ipFieldPicked = true; drillIp = null; page = 0; $('#notice').hidden = true; $('#ipSel').value = f;
   rows.forEach(r => r.ip = fieldVal(r, f));
   detectThreats(rows); render(); updateOnlineUi();
@@ -1622,7 +1919,7 @@ function setIpField(f){
 $('#btnUseCip').onclick = () => setIpField('c-ip');
 $('#btnNoticeOk').onclick = () => { $('#notice').hidden = true; ipFieldPicked = true; };
 $('#btnOnline').onclick = lookupOnline;
-$('#btnForget').onclick = async () => { online.clear(); await idb.set('online', online); geo.clear(); if (rows.length) render(); updateIpDataUi(); };
+$('#btnForget').onclick = async () => { online.clear(); await idb.set('online', online); geo.clear(); if (rows.length || big) render(); updateIpDataUi(); };
 
 const dz = $('#dropzone');
 ['dragover','dragenter'].forEach(ev => document.addEventListener(ev, e=>{ e.preventDefault(); dz.classList.add('drag'); }));
@@ -1632,7 +1929,7 @@ document.addEventListener('drop', e => { if (e.dataTransfer.files.length) loadFi
 let rsDebounce;
 window.addEventListener('resize', () => {
   clearTimeout(rsDebounce);
-  rsDebounce = setTimeout(() => { if (rows.length){ renderTimeline(); fitPanel(); } }, 150);
+  rsDebounce = setTimeout(() => { if (rows.length || big){ renderTimeline(); fitPanel(); } }, 150);
 });
 
 let debounce;
@@ -1641,7 +1938,7 @@ $('#search').addEventListener('input', e => {
   debounce = setTimeout(()=>{ query = e.target.value.trim(); qTerms = parseQuery(query); page=0; render(); }, 150);
 });
 document.addEventListener('keydown', e => {
-  if (e.key === '/' && rows.length && !$('dialog[open]') && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)){ e.preventDefault(); $('#search').focus(); }
+  if (e.key === '/' && (rows.length || big) && !job && !$('dialog[open]') && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)){ e.preventDefault(); $('#search').focus(); }
 });
 $('#siteSel').onchange = e => { site = e.target.value; page=0; render(); };
 $('#statusChips').addEventListener('click', e => {
@@ -1674,7 +1971,10 @@ $('#btnFilters').onclick = () => { const b = $('#filterBox'); b.hidden = !b.hidd
 }
 $('#zView').onchange = e => { viewZone = e.target.value; try { localStorage.setItem('viewZone', viewZone); } catch {} render(); };
 $('#zLog').onchange = e => { // the same clock readings now mean different moments
-  logZone = e.target.value; timeLo = timeHi = null; page = 0;
+  const was = logZone;
+  logZone = e.target.value;
+  if (big){ rescan(() => { $('#zLog').value = logZone = was; }); return; }
+  timeLo = timeHi = null; page = 0;
   setLogTimes(); detectThreats(rows); render();
 };
 function pickTimes(){
@@ -1711,7 +2011,9 @@ $('#panel').addEventListener('click', e => {
     return;
   }
   if (a.dataset.t !== undefined){ // login time bucket: narrow the time window, switch to per-IP view
-    timeLo = +a.dataset.t; timeHi = timeLo + loginBucket * 60000 - 1; loginView = 'ip'; page=0; render(); return;
+    timeLo = +a.dataset.t; timeHi = timeLo + loginBucket * 60000 - 1; page = 0;
+    if (whole()){ quick.add('login'); setTab('requests'); } else { loginView = 'ip'; render(); }
+    return;
   }
   if (a.dataset.ip !== undefined) drillIp = a.dataset.ip;
   if (a.dataset.ua !== undefined) drillUa = a.dataset.ua;
@@ -1723,7 +2025,11 @@ $('#panel').addEventListener('click', e => {
 $('#panel').addEventListener('change', e => {
   if (e.target.id === 'loginBucket'){ loginBucket = +e.target.value; render(); }
   if (e.target.id === 'loginRe'){
-    try { loginRe = new RegExp(e.target.value || '(?!)', 'i'); loginSrc = e.target.value; render(); }
+    const was = [loginRe, loginSrc];
+    try {
+      loginRe = new RegExp(e.target.value || '(?!)', 'i'); loginSrc = e.target.value;
+      if (big) rescan(() => { [loginRe, loginSrc] = was; }); else render();
+    }
     catch (err){ toast('Invalid regex: ' + err.message); e.target.value = loginSrc; }
   }
 });
